@@ -157,6 +157,13 @@
          <item row="1" column="1" colspan="3">
           <widget class="QLineEdit" name="fileName"/>
          </item>
+         <item row="4" column="2">
+          <widget class="QPushButton" name="exportStylesBtn">
+           <property name="text">
+            <string>Exportar estilos</string>
+           </property>
+          </widget>
+         </item>
         </layout>
        </widget>
       </item>
@@ -330,6 +337,22 @@
    </hints>
   </connection>
   <connection>
+   <sender>exportStylesBtn</sender>
+   <signal>clicked()</signal>
+   <receiver>MainDialog</receiver>
+   <slot>doExportLayerStyles()</slot>
+   <hints>
+    <hint type="sourcelabel">
+     <x>0</x>
+     <y>0</y>
+    </hint>
+    <hint type="destinationlabel">
+     <x>0</x>
+     <y>0</y>
+    </hint>
+   </hints>
+  </connection>
+  <connection>
    <sender>loadQGIS</sender>
    <signal>clicked()</signal>
    <receiver>MainDialog</receiver>
@@ -351,6 +374,7 @@
   <slot>doLoadLayers()</slot>
   <slot>doExportLayers()</slot>
   <slot>doLoadLayersQGIS()</slot>
+  <slot>doExportLayerStyles()</slot>
   <slot>selectAll(int)</slot>
   <slot>onChangeFormat(QString)</slot>
  </slots>
