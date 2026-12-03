@@ -6,63 +6,24 @@ Há um ficheiro por versão CartTop (`v1.1.2`, `v2.0.1`, `v2.0.2`). Apenas se de
 
 ## 1. Abrir o projeto
 
-Com o RecartDGT, carregar a base PostGIS CartTop da versão alvo. Confirmar que `public.layer_styles` existe na base de dados e que estão no projeto QGIS todas as camadas a alterar.
+Com o RecartDGT, abrir **CartTop para QGIS**, ligar à base de dados PostGIS desejada e clicar no botão **Carregar**. De seguida, carregar no QGIS todas as camadas (botão **Carregar camadas no QGIS**).
 
 ## 2. Alterar no QGIS
 
 Editar simbologia, etiquetas e o resto do estilo nas camadas.
 
-## 3. Gravar todas as camadas na base de dados
+## 3. Exportar estilos
 
-Limpar os estilos antigos **depois** das edições e **antes** de gravar. Sem isto ficam linhas duplicadas:
+Na secção **Operações**, indicar a **Pasta temporária** e clicar **Exportar estilos**. É obrigatório ter as camadas CartTop já carregadas no projeto QGIS (**Carregar camadas no QGIS**).
 
-```sql
-DELETE FROM public.layer_styles;
-```
+O ficheiro é gravado como `{pasta temporária}/layer_styles.sql`.
 
-Na consola Python do QGIS, correr o código abaixo:
+Esta operação executa na base de dados ligada:
 
-```python
-mapGeometryType = {
-    0: "Point",
-    1: "Line",
-    2: "Polygon",
-    3: "UnknownGeometry",
-    4: "NullGeometry",
-}
+- apaga **todos** os registos em `public.layer_styles`;
+- grava os estilos das camadas **PostGIS do projeto QGIS** que pertencem ao esquema seleccionado;
+- exporta o ficheiro SQL.
 
-export_categories = (
-    QgsMapLayer.StyleCategory.LayerConfiguration
-    | QgsMapLayer.StyleCategory.Symbology
-    | QgsMapLayer.StyleCategory.Labeling
-    | QgsMapLayer.StyleCategory.Fields
-    | QgsMapLayer.StyleCategory.Rendering
-    | QgsMapLayer.StyleCategory.Relations
-)
+## 4. Integrar no repositório
 
-layers = QgsProject.instance().mapLayers()
-
-for layer in layers.values():
-    if layer.type() == QgsMapLayer.VectorLayer:
-        if mapGeometryType[layer.geometryType()] != "NullGeometry":
-            print(layer.name())
-            layer.saveStyleToDatabase(
-                name=layer.name(),
-                description="Default style for {}".format(layer.name()),
-                useAsDefault=True,
-                uiFileContent="",
-                categories=export_categories,
-            )
-```
-
-## 4. Exportar para o plugin
-
-É preciso o cliente PostgreSQL (`psql`) instalado. O nome do serviço vem do ficheiro de serviços: `~/.pg_service.conf` no Linux e no macOS, `%APPDATA%\postgresql\pg_service.conf` no Windows.
-
-```bash
-python plugin/export_layer_styles.py -p 5434 \
-  -o plugin/convert/processing/<versão>/layer_styles.sql \
-  <pg_service>
-```
-
-Ajustar a versão no caminho (`v1.1.2`, `v2.0.1`, `v2.0.2`), o serviço PostgreSQL e `-p` se a porta não for 5434.
+Copiar `layer_styles.sql` da pasta temporária para `plugin/convert/processing/<versão>/layer_styles.sql`, incluir também qualquer novo ficheiro svg em `plugin/svg/simbolos`. Num novo branch Git, rever o diff, fazer commit, push e publicar o plugin conforme o processo habitual.

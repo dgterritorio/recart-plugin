@@ -80,6 +80,7 @@ class MainDialog(QDialog, FORM_CLASS):
         self.dataSource = None
         self.vrs = 'Desconhecida'
         self.loadLayersProcess = None
+        self.layerStylesExportProcess = None
         self._abandonedLoads = []
         self.schemaName.currentTextChanged.connect(self.changeSchema)
 
@@ -519,6 +520,168 @@ class MainDialog(QDialog, FORM_CLASS):
                 self.exportLayersProcess.exported_tables,
             )
             self.writeText('Tarefas terminadas')
+
+    def layer_styles_output_path(self):
+        """``layer_styles.sql`` directly in the selected temporary folder."""
+        temp_dir = self.mQgsFileWidget.filePath()
+        if not temp_dir:
+            return None
+        if self.vrsCombo.currentText() not in ('v1.1.2', 'v2.0.1', 'v2.0.2'):
+            return None
+        return os.path.join(temp_dir, 'layer_styles.sql')
+
+    def doExportLayerStyles(self):
+        if not self.conString or self.postgisUtils is None:
+            self.writeText(
+                '[Aviso] Ligação inválida — usar Carregar para ligar à base de dados.'
+            )
+            return
+
+        vrs = self.vrsCombo.currentText()
+        if vrs == 'Desconhecida':
+            self.writeText('[Aviso] Versão da base de dados desconhecida.')
+            return
+
+        if not self.mQgsFileWidget.filePath():
+            self.writeText('[Aviso] Indique a pasta temporária.')
+            return
+
+        output_path = self.layer_styles_output_path()
+        if not output_path:
+            self.writeText('[Aviso] Versão inválida para exportar estilos.')
+            return
+
+        schema = str(self.schemaName.currentText())
+        from .layer_styles_maintenance import list_layer_styles_in_database
+        from .layer_styles_save import (
+            layer_styles_not_in_project,
+            layers_for_style_export,
+        )
+
+        to_save, _skipped_preview = layers_for_style_export(schema_filter=schema)
+        if not to_save:
+            self.writeText(
+                "[Aviso] Não há camadas PostGIS no projeto QGIS. "
+                'Use "Carregar camadas no QGIS" antes de exportar estilos.'.format(
+                    schema
+                )
+            )
+            return
+
+        db_styles = list_layer_styles_in_database(self.postgisUtils)
+        orphans = layer_styles_not_in_project(db_styles, to_save)
+        if orphans:
+            self.writeText(
+                "[Aviso] {} estilo(s) em public.layer_styles não têm camada "
+                "correspondente no projeto e serão perdidos:".format(len(orphans))
+            )
+            preview_limit = 40
+            for item in orphans[:preview_limit]:
+                self.writeText(
+                    "  - {table} ({geom})".format(
+                        table=item["table"],
+                        geom=item["geom"]
+                    )
+                )
+            if len(orphans) > preview_limit:
+                self.writeText(
+                    "  ... e mais {}.".format(len(orphans) - preview_limit)
+                )
+
+        conn_name = self.connCombo.currentText()
+        orphan_note = ""
+        if orphans:
+            orphan_note = (
+                "\n\n{0} estilo(s) na base não estão representados no projeto "
+                "e desaparecem após o DELETE."
+            ).format(len(orphans))
+        msg = (
+            "Esta operação apaga todos os registos em public.layer_styles na base de dados "
+            "ligada, grava os estilos das camadas PostGIS "
+            "do projeto nessa tabela ({1} camada(s)) e exporta para:\n\n{2}"
+            "{3}\n\nLigação: {4}\n\nContinuar?"
+        ).format(
+            schema, len(to_save), output_path, orphan_note, conn_name
+        )
+        answer = QMessageBox.question(
+            self,
+            "Exportar estilos",
+            msg,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        from .layer_styles_maintenance import (
+            clear_layer_styles,
+            ensure_layer_styles_table,
+        )
+        from .layer_styles_save import save_project_layer_styles
+
+        self.exportStylesBtn.setEnabled(False)
+        self.progressBar.setVisible(True)
+        self.progressBar.setRange(0, 0)
+
+        try:
+            self.writeText("A preparar public.layer_styles...")
+            ensure_layer_styles_table(self.postgisUtils)
+            clear_layer_styles(self.postgisUtils)
+            self.writeText("A gravar estilos das camadas no projeto...")
+            saved, skipped, errors = save_project_layer_styles(schema_filter=schema)
+            self.writeText("Gravadas {} camada(s).".format(saved))
+            # if skipped:
+            #     self.writeText("Ignoradas {} camada(s).".format(len(skipped)))
+            #     for name in skipped[:20]:
+            #         self.writeText("  - {}".format(name))
+            #     if len(skipped) > 20:
+            #         self.writeText("  ...")
+            for err in errors:
+                self.writeText("[Erro] {}".format(err))
+
+            self.layerStylesExportProcess = UpdateLayerStylesExportProcess(
+                self.postgisUtils, output_path
+            )
+            self.layerStylesExportProcess.signal.connect(self.writeText)
+            self.layerStylesExportProcess.finished.connect(
+                self.finishedExportLayerStyles
+            )
+            self.layerStylesExportProcess.start()
+        except Exception as exc:
+            self.writeText("[Erro] {}".format(exc))
+            self.finishedExportLayerStyles()
+
+    def finishedExportLayerStyles(self):
+        self.progressBar.setVisible(False)
+        self.exportStylesBtn.setEnabled(True)
+
+
+class UpdateLayerStylesExportProcess(QThread):
+    signal = pyqtSignal('PyQt_PyObject')
+
+    def __init__(self, postgis_utils, output_path):
+        QThread.__init__(self)
+        self.postgis_utils = postgis_utils
+        self.output_path = output_path
+
+    def write(self, text):
+        self.signal.emit(text)
+
+    def run(self):
+        from .layer_styles_maintenance import export_layer_styles_from_connection
+
+        try:
+            self.write("A exportar layer_styles.sql...")
+            row_count = export_layer_styles_from_connection(
+                self.postgis_utils, self.output_path
+            )
+            self.write(
+                "Exportadas {} linha(s) para {}".format(
+                    row_count, self.output_path
+                )
+            )
+        except Exception as exc:
+            self.write("[Erro] {}".format(exc))
 
 
 class LoadLayersProcess(QThread):
