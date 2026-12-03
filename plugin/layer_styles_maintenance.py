@@ -10,6 +10,71 @@ ORDER BY f_table_schema, f_table_name, f_geometry_column, stylename
 """
 
 
+_LAYER_STYLES_PRIVILEGES_SQL = """
+SELECT
+  to_regclass('public.layer_styles') IS NOT NULL AS table_exists,
+  has_schema_privilege(current_user, 'public', 'CREATE') AS create_in_public,
+  COALESCE(
+    has_table_privilege(current_user, 'public.layer_styles', 'SELECT'), false
+  ) AS can_select,
+  COALESCE(
+    has_table_privilege(current_user, 'public.layer_styles', 'INSERT'), false
+  ) AS can_insert,
+  COALESCE(
+    has_table_privilege(current_user, 'public.layer_styles', 'UPDATE'), false
+  ) AS can_update,
+  COALESCE(
+    has_table_privilege(current_user, 'public.layer_styles', 'DELETE'), false
+  ) AS can_delete
+"""
+
+
+def check_layer_styles_export_permissions(postgis_utils):
+    """Return (allowed, privilege_flags, missing_descriptions)."""
+    conn = postgis_utils.get_or_create_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(_LAYER_STYLES_PRIVILEGES_SQL)
+        row = cur.fetchone()
+    finally:
+        cur.close()
+
+    (
+        table_exists,
+        create_in_public,
+        can_select,
+        can_insert,
+        can_update,
+        can_delete,
+    ) = row
+    privileges = {
+        "tabela_existe": table_exists,
+        "CREATE em public": create_in_public,
+        "SELECT em public.layer_styles": can_select,
+        "INSERT em public.layer_styles": can_insert,
+        "UPDATE em public.layer_styles": can_update,
+        "DELETE em public.layer_styles": can_delete,
+    }
+
+    missing = []
+    if not table_exists:
+        if not create_in_public:
+            missing.append(
+                "CREATE no esquema public (para criar public.layer_styles)"
+            )
+    else:
+        if not can_delete:
+            missing.append("DELETE em public.layer_styles")
+        if not can_insert:
+            missing.append("INSERT em public.layer_styles")
+        if not can_update:
+            missing.append("UPDATE em public.layer_styles")
+        if not can_select:
+            missing.append("SELECT em public.layer_styles")
+
+    return len(missing) == 0, privileges, missing
+
+
 def list_layer_styles_in_database(postgis_utils):
     """Return style rows as (schema, table, geometry_column, stylename)."""
     conn = postgis_utils.get_or_create_connection()

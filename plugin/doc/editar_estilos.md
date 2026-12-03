@@ -18,6 +18,8 @@ Na secção **Operações**, indicar a **Pasta temporária** e clicar **Exportar
 
 O ficheiro é gravado como `{pasta temporária}/layer_styles.sql`.
 
+Requer permissões em `public.layer_styles` (`DELETE`, `INSERT`, `UPDATE`, `SELECT`); se a tabela não existir, `CREATE` no esquema `public`.
+
 Esta operação executa na base de dados ligada:
 
 - apaga **todos** os registos em `public.layer_styles`;

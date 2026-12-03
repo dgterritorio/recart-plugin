@@ -552,7 +552,10 @@ class MainDialog(QDialog, FORM_CLASS):
             return
 
         schema = str(self.schemaName.currentText())
-        from .layer_styles_maintenance import list_layer_styles_in_database
+        from .layer_styles_maintenance import (
+            check_layer_styles_export_permissions,
+            list_layer_styles_in_database,
+        )
         from .layer_styles_save import (
             layer_styles_not_in_project,
             layers_for_style_export,
@@ -564,6 +567,17 @@ class MainDialog(QDialog, FORM_CLASS):
                 "[Aviso] Não há camadas PostGIS no projeto QGIS. "
                 'Use "Carregar camadas no QGIS" antes de exportar estilos.'.format(
                     schema
+                )
+            )
+            return
+
+        allowed, privileges, missing = check_layer_styles_export_permissions(
+            self.postgisUtils
+        )
+        if not allowed:
+            self.writeText(
+                "[Aviso] Exportar estilos requer permissões em falta: {}.".format(
+                    "; ".join(missing)
                 )
             )
             return
