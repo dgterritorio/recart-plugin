@@ -50,6 +50,14 @@ _INSERT_PREFIX = (
     "useasdefault, description, type) VALUES ( current_database(), '{schema}', "
 )
 
+_FETCH_SELECT = (
+    "SELECT f_table_name, f_geometry_column, stylename,"
+    " styleqml::text, stylesld::text,"
+    " useasdefault::text, description, type"
+    " FROM public.layer_styles"
+    " ORDER BY id"
+)
+
 _COPY_SQL = (
     "COPY ("
     " SELECT f_table_name, f_geometry_column, stylename,"
@@ -200,6 +208,33 @@ def find_psql():
     return candidates[-1]
 
 
+def fetch_rows_psycopg2(conn):
+    """Read layer_styles rows via psycopg2 (same shape as ``parse_copy_csv``)."""
+    cur = conn.cursor()
+    try:
+        cur.execute(_FETCH_SELECT)
+        rows = []
+        for record in cur.fetchall():
+            if len(record) != _COLUMN_COUNT:
+                raise ValueError(
+                    "Expected {} columns from layer_styles, got {}".format(
+                        _COLUMN_COUNT, len(record)
+                    )
+                )
+            normalized = []
+            for value in record:
+                if value is None:
+                    normalized.append(None)
+                elif isinstance(value, bool):
+                    normalized.append("true" if value else "false")
+                else:
+                    normalized.append(str(value))
+            rows.append(tuple(normalized))
+        return rows
+    finally:
+        cur.close()
+
+
 def fetch_rows(psql, service, port):
     """Run the COPY query and return parsed rows."""
     env = os.environ.copy()
@@ -254,17 +289,23 @@ def main(argv=None):
     )
     parser.add_argument(
         "-o",
+        "--output",
         dest="output",
         default="./layer_styles.sql",
         help="Output SQL path (default: ./layer_styles.sql)",
     )
     parser.add_argument(
         "-p",
+        "--port",
         dest="port",
-        default="5434",
-        help="PostgreSQL port (default: 5434)",
+        default="5432",
+        metavar="PORT",
+        help="PostgreSQL port (default: 5432).",
     )
-    parser.add_argument("service", help="PostgreSQL service name")
+    parser.add_argument(
+        "service",
+        help="PostgreSQL service name from pg_service.conf",
+    )
     args = parser.parse_args(argv)
 
     psql = find_psql()
@@ -274,6 +315,11 @@ def main(argv=None):
         )
         return 1
 
+    print(
+        "Connecting with psql service={} port={} ({})".format(
+            args.service, args.port, psql
+        )
+    )
     rows = fetch_rows(psql, args.service, args.port)
     write_output(args.output, render_sql(rows))
     print(

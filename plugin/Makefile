@@ -36,6 +36,10 @@ PY_FILES = \
 	postgis_helper.py\
 	aux_export.py\
 	gpkg_qgis_project.py\
+	export_layer_styles.py\
+	normalize_style_svg_paths.py\
+	layer_styles_maintenance.py\
+	layer_styles_save.py\
 	main_dialog.py\
 	convert_dialog.py\
 	validation_dialog.py
