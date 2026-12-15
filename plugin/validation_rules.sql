@@ -305,6 +305,25 @@ $$Todos os objetos do Tema "Altimetria" e os objetos tridimensionais (3D) dos Te
 $$select * from validation.rg4_1_validation(1, '%s'::geometry, '%s'::json)$$,
 $$select * from validation.rg4_1_validation(2, '%s'::geometry, '%s'::json)$$ );
 
+-- consistência das linhas de quebra (vértices vs TIN)
+delete from validation.rules where code = 'rg_4_1_2';
+insert into validation.rules ( code, name, rule, scope, entity,  query, query_nd2 )
+values ('rg_4_1_2', 'Consistência tridimensional (Parte 1 - Linha de quebra)',
+$$Todos os objetos tridimensionais (3D) são consistentes entre si.
+Quando os objetos se intersectam no espaço essa interseção está materializada através de vértices coincidentes e tridimensionalmente coerentes.$$,
+$$Todos os objetos do Tema "Altimetria" e os objetos tridimensionais (3D) dos Temas "Hidrografia", "Transportes" e "Construções"$$, 'linha_de_quebra',
+$$select * from validation.rg4_1_2_validation(1, '%s'::json)$$,
+$$select * from validation.rg4_1_2_validation(2, '%s'::json)$$ );
+
+delete from validation.rules_area where code = 'rg_4_1_2';
+insert into validation.rules_area ( code, name, rule, scope, entity,  query, query_nd2 )
+values ('rg_4_1_2', 'Consistência tridimensional (Parte 1 - Linha de quebra)',
+$$Todos os objetos tridimensionais (3D) são consistentes entre si.
+Quando os objetos se intersectam no espaço essa interseção está materializada através de vértices coincidentes e tridimensionalmente coerentes.$$,
+$$Todos os objetos do Tema "Altimetria" e os objetos tridimensionais (3D) dos Temas "Hidrografia", "Transportes" e "Construções"$$, 'linha_de_quebra',
+$$select * from validation.rg4_1_2_validation(1, '%s'::geometry, '%s'::json)$$,
+$$select * from validation.rg4_1_2_validation(2, '%s'::geometry, '%s'::json)$$ );
+
 -- "Transportes" NoTransRodov <-> SegViaRodov
 -- "Transportes" NoTransFerrov <-> SegViaFerrea
 -- "Hidrografia" os nós hidrográficos têm que coincidir com eixos de água

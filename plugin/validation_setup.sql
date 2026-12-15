@@ -1098,6 +1098,99 @@ begin
 end;
 $$ language plpgsql;
 
+create or replace function validation.tin_min_z_distance(geom geometry, k int default 10)
+returns double precision
+language plpgsql
+stable
+as $$
+declare
+	result double precision;
+begin
+	select min(abs(st_z($1) - st_z(dpv.geom)))
+	into result
+	from (
+		select geometria
+		from validation.curva_nivel_tin
+		order by $1 <-> geometria
+		limit greatest(coalesce($2, 10), 1)
+	) tin
+	cross join lateral st_dumppoints(tin.geometria) dpv;
+	return result;
+end;
+$$;
+
+-- rg_4_1_2: linha_de_quebra vertices vs altimetry TIN
+create or replace function validation.rg4_1_2_validation (ndd integer, sect geometry, _args json) returns table (total int, good int, bad int) as $$
+declare
+	count_all integer := 0;
+	count_good integer := 0;
+	count_bad integer := 0;
+	valor_equi integer;
+begin
+	if ndd=1 then
+		select coalesce(_args->>'re3_2_ndd1', '2')::int into valor_equi;
+	else
+		select coalesce(_args->>'re3_2_ndd2', '5')::int into valor_equi;
+	end if;
+
+	create schema if not exists errors;
+
+	if sect is null then
+		delete from errors.erros_3d where rule_code = 'rg_4_1_2';
+	else
+		delete from errors.erros_3d
+		where rule_code = 'rg_4_1_2' and st_intersects(geometria, sect);
+	end if;
+
+	with verts as (
+		select
+			lq.identificador,
+			(dp).path[1] as indice,
+			(dp).geom as geometria
+		from {schema}.linha_de_quebra lq
+		join {schema}.area_trabalho adt on st_intersects(adt.geometria, lq.geometria)
+		cross join lateral st_dumppoints(lq.geometria) dp
+		where sect is null or st_intersects(lq.geometria, sect)
+	),
+	scored as (
+		select
+			identificador,
+			indice,
+			geometria,
+			validation.tin_min_z_distance(geometria, 10) as min_z_distance
+		from verts
+	),
+	bad_points as (
+		insert into errors.erros_3d (identificador, entidade, indice, motivo, rule_code, geometria)
+		select
+			identificador,
+			'linha_de_quebra',
+			indice,
+			'discrepância em relação ao TIN: |ΔZ|=' || round(min_z_distance::numeric, 2) || ' m (limite ' || valor_equi || ' m)',
+			'rg_4_1_2',
+			geometria
+		from scored
+		where min_z_distance > valor_equi
+		on conflict (identificador, entidade, motivo, geometria) do nothing
+		returning 1
+	)
+	select
+		(select count(*)::int from verts),
+		(select count(*)::int from bad_points)
+	into count_all, count_bad;
+
+	count_good := count_all - count_bad;
+
+	return query select count_all as total, count_good as good, count_bad as bad;
+end;
+$$ language plpgsql;
+
+create or replace function validation.rg4_1_2_validation (ndd integer, _args json) returns table (total int, good int, bad int) as $$
+begin
+	return query select * from validation.rg4_1_2_validation(ndd, null::geometry, _args);
+end;
+$$ language plpgsql;
+
 create or replace function validation.re3_1_1_validation (ndd integer, sect geometry, _args json) returns table (total int, good int, bad int) as $$
 declare
 	count_all integer := 0;
@@ -2894,7 +2987,7 @@ begin
 end;
 $$ language plpgsql;
 
--- RG4.2: Z coherence of line endpoints vs XY-coincident nodes (option B).
+-- RG4.2: Z coherence of line endpoints vs XY-coincident nodes.
 -- kind: hidro | rodov | ferrov. sect NULL = whole dataset; otherwise one section.
 create or replace function validation.rg4_2_validation (ndd integer, kind text, sect geometry, _args json) returns table (total int, good int, bad int) as $$
 declare
