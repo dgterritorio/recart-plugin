@@ -2892,6 +2892,7 @@ declare
 	count_bad_nf integer := 0;
 	count_all_nr integer := 0;
 	count_bad_nr integer := 0;
+	eps_at constant double precision := 0.1;
 begin
 	CALL validation.cap_temp_io_concurrency();
 
@@ -3041,7 +3042,7 @@ begin
 
 	-- Check 1: Pseudo-nó at attribute alteration
 	insert into _pq2_4_2_bad (identificador, motivo)
-	select nh.identificador, 'classificacao pseudo-no'
+	select nh.identificador, 'classificacao errada ou no duplicado'
 	from _pq2_4_2_scoped_nh nh
 	inner join _pq2_4_2_deg2 d on d.x = nh.x and d.y = nh.y
 	where d.attr_break
@@ -3064,7 +3065,7 @@ begin
 	  and not exists (
 	      select 1
 	      from validation.area_trabalho_multi adt
-	      where ST_Covers(ST_Boundary(adt.geometria), nh.geometria)
+	      where ST_DWithin(ST_Boundary(adt.geometria), ST_Force2D(nh.geometria), eps_at)
 	  );
 
 	insert into errors.no_hidrografico_pq2_4_2
@@ -3131,7 +3132,7 @@ begin
 	       e.y,
 	       e.zpos,
 	       avg(e.z) as z,
-	       count(distinct e.identificador) as degree,
+	       count(*) as degree,
 	       array_agg(distinct e.identificador) as ids
 	from _pq2_4_2_nf_extremos e
 	inner join _pq2_4_2_nf_ids w on w.identificador = e.identificador
@@ -3205,11 +3206,11 @@ begin
 
 	-- Check 1: Pseudo-nó at attribute alteration (except Paragem '5')
 	insert into _pq2_4_2_nf_bad (identificador, motivo)
-	select nf.identificador, 'classificacao pseudo-no'
+	select nf.identificador, 'classificacao errada ou no duplicado'
 	from _pq2_4_2_scoped_nf nf
 	inner join _pq2_4_2_nf_deg2 d on d.x = nf.x and d.y = nf.y and d.zpos = nf.zpos
 	where d.attr_break
-	  and not (nf.n_at_pt = 1 and nf.valor_tipo_no_trans_ferrov in ('3', '5'));
+	  and not (nf.n_at_pt = 1 and nf.valor_tipo_no_trans_ferrov in ('2', '3', '5'));
 
 	-- Check 2: Fim da via ferroviária ('4') only at extremidade
 	insert into _pq2_4_2_nf_bad (identificador, motivo)
@@ -3227,7 +3228,7 @@ begin
 	  and not exists (
 	      select 1
 	      from validation.area_trabalho_multi adt
-	      where ST_Covers(ST_Boundary(adt.geometria), nf.geometria)
+	      where ST_DWithin(ST_Boundary(adt.geometria), ST_Force2D(nf.geometria), eps_at)
 	  );
 
 	-- Check 4: Passagem de nível ('2') on Funcional ('5') railway requires coincident road Passagem de nível ('2')
@@ -3315,7 +3316,7 @@ begin
 	       e.y,
 	       e.zpos,
 	       avg(e.z) as z,
-	       count(distinct e.identificador) as degree,
+	       count(*) as degree,
 	       array_agg(distinct e.identificador) as ids
 	from _pq2_4_2_nr_extremos e
 	inner join _pq2_4_2_nr_ids w on w.identificador = e.identificador
@@ -3392,11 +3393,11 @@ begin
 
 	-- Check 1: Pseudo-nó at attribute alteration (except Infraestrutura '5')
 	insert into _pq2_4_2_nr_bad (identificador, motivo)
-	select nr.identificador, 'classificacao pseudo-no'
+	select nr.identificador, 'classificacao errada ou no duplicado'
 	from _pq2_4_2_scoped_nr nr
 	inner join _pq2_4_2_nr_deg2 d on d.x = nr.x and d.y = nr.y and d.zpos = nr.zpos
 	where d.attr_break
-	  and not (nr.n_at_pt = 1 and nr.valor_tipo_no_trans_rodov in ('3', '5'));
+	  and not (nr.n_at_pt = 1 and nr.valor_tipo_no_trans_rodov in ('2', '3', '5'));
 
 	-- Check 2: Fim da via rodoviária ('4') only at extremidade
 	insert into _pq2_4_2_nr_bad (identificador, motivo)
@@ -3414,7 +3415,7 @@ begin
 	  and not exists (
 	      select 1
 	      from validation.area_trabalho_multi adt
-	      where ST_Covers(ST_Boundary(adt.geometria), nr.geometria)
+	      where ST_DWithin(ST_Boundary(adt.geometria), ST_Force2D(nr.geometria), eps_at)
 	  );
 
 	-- Check 4: Passagem de nível ('2') on Funcional ('5') railway requires coincident rail Passagem de nível ('2')
