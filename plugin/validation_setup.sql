@@ -2987,6 +2987,451 @@ begin
 end;
 $$ language plpgsql;
 
+
+create or replace function validation.re7_9_validation (sect geometry, _args json) returns table (total int, good int, bad int) as $$
+declare
+	count_all integer := 0;
+	count_good integer := 0;
+	count_bad integer := 0;
+	eps_area constant double precision := 0.01;
+	eps_len constant double precision := 0.1;
+	has_margem boolean := false;
+	has_terreno_marginal boolean := false;
+begin
+	CALL validation.cap_temp_io_concurrency();
+
+	CREATE SCHEMA IF NOT EXISTS errors;
+	CREATE TABLE IF NOT EXISTS errors.areas_artificializadas_re7_9 (LIKE {schema}.areas_artificializadas INCLUDING ALL);
+	ALTER TABLE errors.areas_artificializadas_re7_9 ADD COLUMN IF NOT EXISTS motivo text;
+	ALTER TABLE errors.areas_artificializadas_re7_9 DROP CONSTRAINT IF EXISTS areas_artificializadas_pkey;
+	ALTER TABLE errors.areas_artificializadas_re7_9 DROP CONSTRAINT IF EXISTS areas_artificializadas_re7_9_pkey;
+
+	CREATE TABLE IF NOT EXISTS errors.seg_via_rodov_re7_9 (LIKE {schema}.seg_via_rodov INCLUDING ALL);
+
+	if sect is null then
+		delete from errors.areas_artificializadas_re7_9;
+		delete from errors.seg_via_rodov_re7_9;
+	end if;
+
+	ALTER TABLE errors.areas_artificializadas_re7_9
+		ADD CONSTRAINT areas_artificializadas_re7_9_pkey PRIMARY KEY (identificador, motivo);
+
+	select exists (
+		select 1 from information_schema.tables
+		where table_schema = '{schema}' and table_name = 'margem'
+	) into has_margem;
+
+	select exists (
+		select 1 from information_schema.tables
+		where table_schema = '{schema}' and table_name = 'terreno_marginal'
+	) into has_terreno_marginal;
+
+	drop table if exists _re7_9_aa;
+	create temp table _re7_9_aa on commit drop as
+	select aa.identificador,
+		ST_Force2D(aa.geometria) as g2d,
+		aa.equip_util_coletiva_id,
+		aa.inst_producao_id,
+		aa.inst_gestao_ambiental_id
+	from {schema}.areas_artificializadas aa
+	where aa.geometria is not null
+		and geometrytype(aa.geometria) in ('POLYGON', 'MULTIPOLYGON')
+		and (sect is null or ST_Intersects(aa.geometria, sect));
+
+	create index on _re7_9_aa using gist (g2d);
+
+	drop table if exists _re7_9_fail_aa;
+	create temp table _re7_9_fail_aa (
+		aa_id uuid not null,
+		motivo text not null,
+		primary key (aa_id, motivo)
+	) on commit drop;
+
+	-- Coincidência total com equipamentos edifício (uma linha por AA)
+	insert into _re7_9_fail_aa (aa_id, motivo)
+	select distinct a.identificador, 'coincidente_outro_tema'
+	from _re7_9_aa a
+	where (
+		a.equip_util_coletiva_id is not null
+		and exists (
+			select 1
+			from {schema}.lig_equip_util_coletiva_edificio lig
+			join {schema}.edificio e on e.identificador = lig.edificio_id
+			where lig.equip_util_coletiva_id = a.equip_util_coletiva_id
+				and e.geometria is not null
+				and ST_Equals(a.g2d, ST_Force2D(e.geometria))
+		)
+	) or (
+		a.inst_producao_id is not null
+		and exists (
+			select 1 from {schema}.edificio e
+			where e.inst_producao_id = a.inst_producao_id
+				and e.geometria is not null
+				and ST_Equals(a.g2d, ST_Force2D(e.geometria))
+		)
+	) or (
+		a.inst_gestao_ambiental_id is not null
+		and exists (
+			select 1 from {schema}.edificio e
+			where e.inst_gestao_ambiental_id = a.inst_gestao_ambiental_id
+				and e.geometria is not null
+				and ST_Equals(a.g2d, ST_Force2D(e.geometria))
+		)
+	)
+	on conflict do nothing;
+
+	-- Sobreposição entre áreas artificializadas (uma linha por AA envolvida)
+	insert into _re7_9_fail_aa (aa_id, motivo)
+	select distinct overlap_ids.aa_id, 'sobreposicao'
+	from (
+		select a1.identificador as aa_id
+		from _re7_9_aa a1
+		join _re7_9_aa a2 on a1.identificador < a2.identificador and a1.g2d && a2.g2d
+		where ST_Area(ST_Intersection(a1.g2d, a2.g2d)) > eps_area
+		union
+		select a2.identificador
+		from _re7_9_aa a1
+		join _re7_9_aa a2 on a1.identificador < a2.identificador and a1.g2d && a2.g2d
+		where ST_Area(ST_Intersection(a1.g2d, a2.g2d)) > eps_area
+	) overlap_ids
+	on conflict do nothing;
+
+	-- Interseção de área com polígonos de hidrografia (tabelas conforme versão do modelo)
+	drop table if exists _re7_9_hydro;
+	create temp table _re7_9_hydro (
+		entidade text not null,
+		identificador uuid not null,
+		g2d geometry not null
+	) on commit drop;
+
+	insert into _re7_9_hydro (entidade, identificador, g2d)
+	select 'agua_lentica', h.identificador, ST_Force2D(h.geometria)
+	from {schema}.agua_lentica h
+	where h.geometria is not null;
+
+	insert into _re7_9_hydro (entidade, identificador, g2d)
+	select 'curso_de_agua_area', h.identificador, ST_Force2D(h.geometria)
+	from {schema}.curso_de_agua_area h
+	where h.geometria is not null;
+
+	if has_margem then
+		insert into _re7_9_hydro (entidade, identificador, g2d)
+		select 'margem', h.identificador, ST_Force2D(h.geometria)
+		from {schema}.margem h
+		where h.geometria is not null;
+	end if;
+
+	insert into _re7_9_hydro (entidade, identificador, g2d)
+	select 'zona_humida', h.identificador, ST_Force2D(h.geometria)
+	from {schema}.zona_humida h
+	where h.geometria is not null;
+
+	if has_terreno_marginal then
+		insert into _re7_9_hydro (entidade, identificador, g2d)
+		select 'terreno_marginal', h.identificador, ST_Force2D(h.geometria)
+		from {schema}.terreno_marginal h
+		where h.geometria is not null;
+	end if;
+
+	create index on _re7_9_hydro using gist (g2d);
+
+	insert into _re7_9_fail_aa (aa_id, motivo)
+	select distinct a.identificador, 'nao_recortada_hidro'
+	from _re7_9_aa a
+	join _re7_9_hydro h on a.g2d && h.g2d and ST_Intersects(a.g2d, h.g2d)
+	where ST_Area(ST_Intersection(a.g2d, h.g2d)) > eps_area
+	on conflict do nothing;
+
+	-- Recorte por vias rodoviárias
+	drop table if exists _re7_9_lim;
+	create temp table _re7_9_lim on commit drop as
+	select distinct l.identificador,
+		ST_Force2D(l.geometria) as g2d
+	from {schema}.via_rodov_limite l
+	join {schema}.lig_segviarodov_viarodovlimite lig on lig.via_rodov_limite_id = l.identificador
+	join {schema}.seg_via_rodov s on s.identificador = lig.seg_via_rodov_id
+	where l.geometria is not null
+		and s.valor_posicao_vertical_transportes = '0'
+		and s.valor_tipo_troco_rodoviario is distinct from '4'
+	union
+	select l.identificador,
+		ST_Force2D(l.geometria) as g2d
+	from {schema}.via_rodov_limite l
+	where l.geometria is not null
+		and not exists (
+			select 1
+			from {schema}.lig_segviarodov_viarodovlimite lig
+			where lig.via_rodov_limite_id = l.identificador
+		);
+
+	create index on _re7_9_lim using gist (g2d);
+
+	insert into _re7_9_fail_aa (aa_id, motivo)
+	select distinct a.identificador, 'nao_recortada_via'
+	from _re7_9_aa a
+	join _re7_9_lim l on a.g2d && l.g2d and ST_Intersects(a.g2d, l.g2d)
+	where ST_Length(ST_Intersection(l.g2d, a.g2d)) > eps_len
+		and (
+			ST_Length(ST_Intersection(l.g2d, a.g2d))
+			- coalesce(ST_Length(ST_Intersection(l.g2d, ST_Boundary(a.g2d))), 0)
+		) > eps_len
+	on conflict do nothing;
+
+	drop table if exists _re7_9_seg;
+	create temp table _re7_9_seg on commit drop as
+	select s.identificador,
+		s.valor_tipo_troco_rodoviario,
+		ST_Force2D(s.geometria) as g2d
+	from {schema}.seg_via_rodov s
+	where s.geometria is not null
+		and s.valor_posicao_vertical_transportes = '0';
+
+	create index on _re7_9_seg using gist (g2d);
+
+	-- Eixos no interior da AA
+	drop table if exists _re7_9_seg_interior;
+	create temp table _re7_9_seg_interior on commit drop as
+	select a.identificador as aa_id,
+		s.identificador as seg_id,
+		s.valor_tipo_troco_rodoviario
+	from _re7_9_aa a
+	join _re7_9_seg s on a.g2d && s.g2d and ST_Contains(a.g2d, s.g2d)
+	where ST_Length(s.g2d) > eps_len;
+
+	create index on _re7_9_seg_interior (aa_id);
+	create index on _re7_9_seg_interior (seg_id);
+
+	with ins_seg as (
+		insert into errors.seg_via_rodov_re7_9
+		select s.*
+		from {schema}.seg_via_rodov s
+		join _re7_9_seg_interior si on si.seg_id = s.identificador
+		where si.valor_tipo_troco_rodoviario is distinct from '4'
+		on conflict do nothing
+		returning 1
+	),
+	ins_aa as (
+		insert into errors.areas_artificializadas_re7_9
+		select aa.*, f.motivo
+		from {schema}.areas_artificializadas aa
+		join _re7_9_fail_aa f on f.aa_id = aa.identificador
+		on conflict do nothing
+		returning 1
+	)
+	select
+		(select count(*)::int from _re7_9_aa)
+		+ (select count(distinct seg_id)::int from _re7_9_seg_interior),
+		(select count(distinct aa_id)::int from _re7_9_fail_aa)
+		+ (select count(*)::int from ins_seg)
+	into count_all, count_bad
+	from ins_aa;
+
+	count_good := count_all - count_bad;
+
+	return query select count_all as total, count_good as good, count_bad as bad;
+end;
+$$ language plpgsql;
+
+create or replace function validation.re7_9_validation (_args json) returns table (total int, good int, bad int) as $$
+begin
+	return query select * from validation.re7_9_validation(null::geometry, _args);
+end;
+$$ language plpgsql;
+
+
+create or replace function validation.re7_10_validation (sect geometry, minv int) returns table (total int, good int, bad int) as $$
+declare
+	count_all integer := 0;
+	count_good integer := 0;
+	count_bad integer := 0;
+	eps_area constant double precision := 0.01;
+	has_margem boolean := false;
+	has_terreno_marginal boolean := false;
+begin
+	CALL validation.cap_temp_io_concurrency();
+
+	CREATE SCHEMA IF NOT EXISTS errors;
+	CREATE TABLE IF NOT EXISTS errors.area_agricola_florestal_mato_re7_10 (
+		LIKE {schema}.area_agricola_florestal_mato INCLUDING ALL
+	);
+	ALTER TABLE errors.area_agricola_florestal_mato_re7_10 ADD COLUMN IF NOT EXISTS motivo text;
+	ALTER TABLE errors.area_agricola_florestal_mato_re7_10
+		DROP CONSTRAINT IF EXISTS area_agricola_florestal_mato_pkey;
+	ALTER TABLE errors.area_agricola_florestal_mato_re7_10
+		DROP CONSTRAINT IF EXISTS area_agricola_florestal_mato_re7_10_pkey;
+
+	if sect is null then
+		delete from errors.area_agricola_florestal_mato_re7_10;
+	end if;
+
+	ALTER TABLE errors.area_agricola_florestal_mato_re7_10
+		ADD CONSTRAINT area_agricola_florestal_mato_re7_10_pkey PRIMARY KEY (identificador, motivo);
+
+	select exists (
+		select 1 from information_schema.tables
+		where table_schema = '{schema}' and table_name = 'margem'
+	) into has_margem;
+
+	select exists (
+		select 1 from information_schema.tables
+		where table_schema = '{schema}' and table_name = 'terreno_marginal'
+	) into has_terreno_marginal;
+
+	drop table if exists _re7_10_afm;
+	create temp table _re7_10_afm on commit drop as
+	select
+		afm.identificador,
+		afm.valor_areas_agricolas_florestais_matos as valor,
+		(d).path as part_path,
+		ST_Force2D((d).geom) as g2d
+	from {schema}.area_agricola_florestal_mato afm,
+		lateral ST_Dump(afm.geometria) as d
+	where afm.geometria is not null
+		and geometrytype((d).geom) in ('POLYGON', 'MULTIPOLYGON')
+		and (sect is null or ST_Intersects(afm.geometria, sect));
+
+	create index on _re7_10_afm (valor);
+	create index on _re7_10_afm using gist (g2d);
+
+	drop table if exists _re7_10_aa;
+	create temp table _re7_10_aa on commit drop as
+	select ST_Force2D(aa.geometria) as g2d
+	from {schema}.areas_artificializadas aa
+	where aa.geometria is not null
+		and geometrytype(aa.geometria) in ('POLYGON', 'MULTIPOLYGON');
+
+	create index on _re7_10_aa using gist (g2d);
+
+	drop table if exists _re7_10_hydro;
+	create temp table _re7_10_hydro (
+		g2d geometry not null
+	) on commit drop;
+
+	insert into _re7_10_hydro (g2d)
+	select ST_Force2D(h.geometria)
+	from {schema}.agua_lentica h
+	where h.geometria is not null;
+
+	insert into _re7_10_hydro (g2d)
+	select ST_Force2D(h.geometria)
+	from {schema}.curso_de_agua_area h
+	where h.geometria is not null;
+
+	if has_margem then
+		insert into _re7_10_hydro (g2d)
+		select ST_Force2D(h.geometria)
+		from {schema}.margem h
+		where h.geometria is not null;
+	end if;
+
+	insert into _re7_10_hydro (g2d)
+	select ST_Force2D(h.geometria)
+	from {schema}.zona_humida h
+	where h.geometria is not null;
+
+	if has_terreno_marginal then
+		insert into _re7_10_hydro (g2d)
+		select ST_Force2D(h.geometria)
+		from {schema}.terreno_marginal h
+		where h.geometria is not null;
+	end if;
+
+	create index on _re7_10_hydro using gist (g2d);
+
+	drop table if exists _re7_10_lim;
+	create temp table _re7_10_lim on commit drop as
+	select ST_Force2D(l.geometria) as g2d
+	from {schema}.via_rodov_limite l
+	where l.geometria is not null;
+
+	create index on _re7_10_lim using gist (g2d);
+
+	drop table if exists _re7_10_fail;
+	create temp table _re7_10_fail (
+		afm_id uuid not null,
+		motivo text not null,
+		primary key (afm_id, motivo)
+	) on commit drop;
+
+	-- Mesma classificação: toque ou sobreposição entre partes distintas (vários objetos ou MULTIPOLYGON)
+	insert into _re7_10_fail (afm_id, motivo)
+	select distinct ids.afm_id, 'nao_continua'
+	from (
+		select a1.identificador as afm_id
+		from _re7_10_afm a1
+		join _re7_10_afm a2
+			on a1.valor is not distinct from a2.valor
+			and a1.g2d && a2.g2d
+			and (a1.identificador, a1.part_path) is distinct from (a2.identificador, a2.part_path)
+			and (a1.identificador::text || a1.part_path::text)
+				< (a2.identificador::text || a2.part_path::text)
+		where ST_Touches(a1.g2d, a2.g2d)
+			or ST_Area(ST_Intersection(a1.g2d, a2.g2d)) > eps_area
+		union
+		select a2.identificador as afm_id
+		from _re7_10_afm a1
+		join _re7_10_afm a2
+			on a1.valor is not distinct from a2.valor
+			and a1.g2d && a2.g2d
+			and (a1.identificador, a1.part_path) is distinct from (a2.identificador, a2.part_path)
+			and (a1.identificador::text || a1.part_path::text)
+				< (a2.identificador::text || a2.part_path::text)
+		where ST_Touches(a1.g2d, a2.g2d)
+			or ST_Area(ST_Intersection(a1.g2d, a2.g2d)) > eps_area
+	) ids
+	on conflict do nothing;
+
+	-- Buracos interiores com área inferior ao mínimo RE7.1 sem justificação admissível
+	-- (ST_DumpRings devolve cada anel como POLYGON; path {0} exterior, {1..} interiores)
+	insert into _re7_10_fail (afm_id, motivo)
+	select distinct p.identificador, 'buraco_nao_admitido'
+	from _re7_10_afm p,
+		lateral ST_DumpRings(p.g2d) as dr
+	where (dr).path[1] > 0
+		and ST_Area((dr).geom) < minv
+		and not exists (
+			select 1 from _re7_10_aa x
+			where x.g2d && (dr).geom and ST_Intersects(x.g2d, (dr).geom)
+		)
+		and not exists (
+			select 1 from _re7_10_hydro h
+			where h.g2d && (dr).geom and ST_Intersects(h.g2d, (dr).geom)
+		)
+		and not exists (
+			select 1 from _re7_10_lim l
+			where l.g2d && (dr).geom and ST_Intersects(l.g2d, (dr).geom)
+		)
+	on conflict do nothing;
+
+	with ins_afm as (
+		insert into errors.area_agricola_florestal_mato_re7_10
+		select afm.*, f.motivo
+		from {schema}.area_agricola_florestal_mato afm
+		join _re7_10_fail f on f.afm_id = afm.identificador
+		on conflict do nothing
+		returning 1
+	)
+	select
+		(select count(distinct identificador)::int from _re7_10_afm),
+		(select count(distinct identificador)::int from _re7_10_afm a where not exists (
+			select 1 from _re7_10_fail f where f.afm_id = a.identificador
+		)),
+		(select count(distinct identificador)::int from _re7_10_afm a where exists (
+			select 1 from _re7_10_fail f where f.afm_id = a.identificador
+		))::int
+	into count_all, count_good, count_bad
+	from (select count(*) from ins_afm) as _force_ins;
+
+	return query select count_all as total, count_good as good, count_bad as bad;
+end;
+$$ language plpgsql;
+
+create or replace function validation.re7_10_validation (minv int) returns table (total int, good int, bad int) as $$
+begin
+	return query select * from validation.re7_10_validation(null::geometry, minv);
+end;
+$$ language plpgsql;
+
 -- RG4.2: Z coherence of line endpoints vs XY-coincident nodes.
 -- kind: hidro | rodov | ferrov. sect NULL = whole dataset; otherwise one section.
 create or replace function validation.rg4_2_validation (ndd integer, kind text, sect geometry, _args json) returns table (total int, good int, bad int) as $$

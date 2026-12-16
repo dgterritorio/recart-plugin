@@ -2819,6 +2819,84 @@ $$select * from validation.re7_8_validation(('%2$s'::json->>'re7_8_ndd1')::int, 
 $$select * from validation.re7_8_validation(('%2$s'::json->>'re7_8_ndd2')::int, ARRAY['7.1','7.2','7.3','7.4'], '%1$s'::geometry)$$ );
 
 
+delete from validation.rules where code = 're7_9';
+insert into validation.rules ( code, versoes, name, rule, scope, entity, query, query_nd2 )
+values ('re7_9', '{v1.1.2,v2.0.1,v2.0.2}', 'Representação da área artificializada',
+$$A “Área artificializada” só deve ser representada se não coincidir na totalidade
+com a geometria de um objeto de outro tema já representado e tem a
+particularidade de definir os limites para equipamentos coletivos, instalações
+de produção, instalações de gestão ambiental e outras infraestruturas.
+As áreas definidas como “Área artificializada” com classificações iguais ou
+distintas no atributo valorAreasArtificializadas devem ser representadas de
+forma a garantir que não se sobrepõem geometricamente.
+As áreas definidas como “Área artificializada” devem ser recortadas pelos
+objetos poligonais do tema Hidrografia e pelas vias rodoviárias representadas
+através dos seus limites (“Via rodoviária – Limite”) que não constituam vias de
+serviço dessa área artificializada.
+As vias rodoviárias no interior da “Área artificializada” devem ser
+representadas considerando para o "Segmento da via rodoviária" o valor #4
+“Via de serviço”.$$,
+$$“Área artificializada” e “Equipamento de utilização coletiva”, “Instalação de
+produção” e “Instalação de gestão ambiental”.$$,
+'areas_artificializadas',
+$$select * from validation.re7_9_validation(null::geometry, '%1$s'::json)$$,
+$$select * from validation.re7_9_validation(null::geometry, '%1$s'::json)$$ );
+
+delete from validation.rules_area where code = 're7_9';
+insert into validation.rules_area ( code, versoes, name, rule, scope, entity, query, query_nd2 )
+values ('re7_9', '{v1.1.2,v2.0.1,v2.0.2}', 'Representação da área artificializada',
+$$A “Área artificializada” só deve ser representada se não coincidir na totalidade
+com a geometria de um objeto de outro tema já representado e tem a
+particularidade de definir os limites para equipamentos coletivos, instalações
+de produção, instalações de gestão ambiental e outras infraestruturas.
+As áreas definidas como “Área artificializada” com classificações iguais ou
+distintas no atributo valorAreasArtificializadas devem ser representadas de
+forma a garantir que não se sobrepõem geometricamente.
+As áreas definidas como “Área artificializada” devem ser recortadas pelos
+objetos poligonais do tema Hidrografia e pelas vias rodoviárias representadas
+através dos seus limites (“Via rodoviária – Limite”) que não constituam vias de
+serviço dessa área artificializada.
+As vias rodoviárias no interior da “Área artificializada” devem ser
+representadas considerando para o "Segmento da via rodoviária" o valor #4
+“Via de serviço”.$$,
+$$“Área artificializada” e “Equipamento de utilização coletiva”, “Instalação de
+produção” e “Instalação de gestão ambiental”.$$,
+'areas_artificializadas',
+$$select * from validation.re7_9_validation('%1$s'::geometry, '%2$s'::json)$$,
+$$select * from validation.re7_9_validation('%1$s'::geometry, '%2$s'::json)$$ );
+
+
+delete from validation.rules where code = 're7_10';
+insert into validation.rules ( code, versoes, name, rule, scope, entity, query, query_nd2 )
+values ('re7_10', '{v1.1.2,v2.0.1,v2.0.2}', 'Representação da área agrícola, florestal ou mato',
+$$As áreas definidas como “Área agrícola, florestal ou mato” devem ser
+contínuas caso tenham a mesma classificação, mesmo que intersetem outro
+elemento pontual ou linear.
+Apenas são admitidos “recortes” ou “buracos” se estes tiverem dimensão
+superior à área mínima definida na RE7.1 ou se intersetarem uma “Área
+artificializada”, um objeto poligonal do tema Hidrografia ou vias rodoviárias
+com limites que atravessem e dividam a mesma área do mundo real.$$,
+$$Área agrícola, florestal ou mato.$$,
+'area_agricola_florestal_mato',
+$$select * from validation.re7_10_validation(null::geometry, ('%1$s'::json->>'re7_1_ndd1')::int)$$,
+$$select * from validation.re7_10_validation(null::geometry, ('%1$s'::json->>'re7_1_ndd2')::int)$$ );
+
+delete from validation.rules_area where code = 're7_10';
+insert into validation.rules_area ( code, versoes, name, rule, scope, entity, query, query_nd2 )
+values ('re7_10', '{v1.1.2,v2.0.1,v2.0.2}', 'Representação da área agrícola, florestal ou mato',
+$$As áreas definidas como “Área agrícola, florestal ou mato” devem ser
+contínuas caso tenham a mesma classificação, mesmo que intersetem outro
+elemento pontual ou linear.
+Apenas são admitidos “recortes” ou “buracos” se estes tiverem dimensão
+superior à área mínima definida na RE7.1 ou se intersetarem uma “Área
+artificializada”, um objeto poligonal do tema Hidrografia ou vias rodoviárias
+com limites que atravessem e dividam a mesma área do mundo real.$$,
+$$Área agrícola, florestal ou mato.$$,
+'area_agricola_florestal_mato',
+$$select * from validation.re7_10_validation('%1$s'::geometry, ('%2$s'::json->>'re7_1_ndd1')::int)$$,
+$$select * from validation.re7_10_validation('%1$s'::geometry, ('%2$s'::json->>'re7_1_ndd2')::int)$$ );
+
+
 delete from validation.rules where code = 'pq1_1';
 insert into validation.rules ( code, versoes, name, rule, scope, query, query_nd2 )
 values ('pq1_1', '{v1.1.2}', 'Comissão de objetos',
