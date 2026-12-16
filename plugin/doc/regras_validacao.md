@@ -67,6 +67,7 @@ Quando existem erros, estes são normalmente guardados no schema `errors`, numa 
 | `pq1_1`     | Comissão de objetos | Verifica a existência de geometrias duplicadas. Respeitando as exceções estabelecidas para os nós de transporte rodoviário e ferroviário. | `errors.comissao_pq1_1` |
 | `pq2_1_1`   | Conformidade dos dados | Valida a existência de valores correspondentes nas tabelas de relação (`lig_valor_tipo_circulacao_seg_via_rodov` e `lig_valor_tipo_equipamento_coletivo_equip_util_coletiva`) para as entidades "Segmento via rodoviária" e "Equipamento utilização coletiva", respetivamente. | `errors.conformidade_pq2_1_1` |
 | `pq2_4_1`   | Consistência topológica dos objetos | Valida geometrias com `ST_IsSimple` (linhas) e `ST_IsValid` (polígonos 2D), e o comprimento mínimo das linhas (`st_3dlength`: NdD1 0,2 m; NdD2 1 m). | `errors.{tabela}_pq2_4_1` |
+| `pq2_4_2`   | Conetividade entre nós e segmentos | Avalia a existência de erros topológicos nos dados (classificação dos nós hidrográficos; transportes). | `errors.no_hidrografico_pq2_4_2` (`motivo`) |
 
 ### Regra específica 3.2 - Equidistância natural
 

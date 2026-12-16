@@ -1682,7 +1682,8 @@ insert into validation.rules_area ( code, name, rule, scope, entity, query, quer
 values ('re4_11', 'Hierarquia dos nós hidrográficos', 
 $$Quando um “Curso de água - eixo” interseta outro e, simultaneamente, 
 observa-se uma alteração de atributos, o “Nó hidrográfico” assume o valor 
-“Junção”. Apenas é inserido um nó que assume o valor “Junção” prevalecendo este sobre o valor “Pseudo-nó$$, 
+“Junção”. Apenas é inserido um nó que assume o valor “Junção” prevalecendo este sobre o valor “Pseudo-nó”.
+Se coincidir com um nó de variação ou regulação de fluxo, estes prevalecem sobre a “Junção”.$$, 
 $$"Curso de água - eixo, Nó hidrográfico".$$, 'curso_de_agua_eixo',
 $$select * from validation.re4_11_validation(1, '%s'::geometry, '%s'::json)$$,
 $$select * from validation.re4_11_validation(2, '%s'::geometry, '%s'::json)$$ );
@@ -2210,13 +2211,13 @@ good as (
 	select count(*) from {schema}.no_trans_ferrov n1
 	where geometria in (select geom from inter where count > 2)
 		and geometria not in (select geometria from {schema}.no_trans_ferrov n2 where n1.identificador <> n2.identificador)
-		and valor_tipo_no_trans_ferrov = '1'
+		and valor_tipo_no_trans_ferrov in ('1', '5')
 ),
 bad as (
 	select count(*) from {schema}.no_trans_ferrov n1
 	where geometria in (select geom from inter where count > 2)
 		and (geometria in (select geometria from {schema}.no_trans_ferrov n2 where n1.identificador <> n2.identificador)
-			or valor_tipo_no_trans_ferrov <> '1')
+			or valor_tipo_no_trans_ferrov not in ('1', '5'))
 ) select total.count as total, good.count as good, bad.count as bad from total, good, bad$$,
 $$with inter as (
 	select st_intersection(l1.geometria, l2.geometria) as geom, count(*) from {schema}.seg_via_ferrea l1
@@ -2225,7 +2226,7 @@ $$with inter as (
 ) select * from {schema}.no_trans_ferrov n1
 	where geometria in (select geom from inter where count > 2)
 		and (geometria in (select geometria from {schema}.no_trans_ferrov n2 where n1.identificador <> n2.identificador)
-			or valor_tipo_no_trans_ferrov <> '1')$$ );
+			or valor_tipo_no_trans_ferrov not in ('1', '5'))$$ );
 
 
 delete from validation.rules_area where code = 're5_2_5';
@@ -2246,13 +2247,13 @@ good as (
 	select count(*) from {schema}.no_trans_ferrov n1
 	where ST_Intersects(n1.geometria, '%1$s') and geometria in (select geom from inter where count > 2)
 		and geometria not in (select geometria from {schema}.no_trans_ferrov n2 where n1.identificador <> n2.identificador)
-		and valor_tipo_no_trans_ferrov = '1'
+		and valor_tipo_no_trans_ferrov in ('1', '5')
 ),
 bad as (
 	select count(*) from {schema}.no_trans_ferrov n1
 	where ST_Intersects(n1.geometria, '%1$s') and geometria in (select geom from inter where count > 2)
 		and (geometria in (select geometria from {schema}.no_trans_ferrov n2 where n1.identificador <> n2.identificador)
-			or valor_tipo_no_trans_ferrov <> '1')
+			or valor_tipo_no_trans_ferrov not in ('1', '5'))
 ) select total.count as total, good.count as good, bad.count as bad from total, good, bad$$,
 $$with inter as (
 	select st_intersection(l1.geometria, l2.geometria) as geom, count(*) from {schema}.seg_via_ferrea l1
@@ -2261,7 +2262,7 @@ $$with inter as (
 ) select * from {schema}.no_trans_ferrov n1
 	where ST_Intersects(n1.geometria, '%1$s') and geometria in (select geom from inter where count > 2)
 		and (geometria in (select geometria from {schema}.no_trans_ferrov n2 where n1.identificador <> n2.identificador)
-			or valor_tipo_no_trans_ferrov <> '1')$$ );
+			or valor_tipo_no_trans_ferrov not in ('1', '5'))$$ );
 
 
 -- RE5.2.6
@@ -2960,6 +2961,25 @@ $$Avalia a existência erros topológicos nos dados.$$,
 $$Todos os objetos com exceção dos objetos do Tema Toponímia.$$,
 $$select * from validation.pq2_4_1_validation (true, '%1$s'::geometry)$$,
 $$select * from validation.pq2_4_1_validation (false, '%1$s'::geometry)$$ );
+
+
+delete from validation.rules where code = 'pq2_4_2';
+insert into validation.rules ( code, name, rule, scope, entity, query, query_nd2 )
+values ('pq2_4_2', 'Conetividade entre nós e segmentos',
+$$Avalia a existência de erros topológicos nos dados.$$,
+$$“Curso de água” e “Nó hidrográfico”, “Segmento da via-férrea” e “Nó de transporte ferroviário”, “Segmento da via rodoviária” e “Nó de transporte rodoviário”.$$,
+'no_hidrografico',
+$$select * from validation.pq2_4_2_validation(1, '%s'::json)$$,
+$$select * from validation.pq2_4_2_validation(2, '%s'::json)$$ );
+
+delete from validation.rules_area where code = 'pq2_4_2';
+insert into validation.rules_area ( code, name, rule, scope, entity, query, query_nd2 )
+values ('pq2_4_2', 'Conetividade entre nós e segmentos',
+$$Avalia a existência de erros topológicos nos dados.$$,
+$$“Curso de água” e “Nó hidrográfico”, “Segmento da via-férrea” e “Nó de transporte ferroviário”, “Segmento da via rodoviária” e “Nó de transporte rodoviário”.$$,
+'no_hidrografico',
+$$select * from validation.pq2_4_2_validation(1, '%s'::geometry, '%s'::json)$$,
+$$select * from validation.pq2_4_2_validation(2, '%s'::geometry, '%s'::json)$$ );
 
 
 drop table if exists validation.area_trabalho_grid;

@@ -2881,6 +2881,591 @@ end;
 $$ language plpgsql;
 
 
+create or replace function validation.pq2_4_2_validation (ndd integer, sect geometry, _args json) returns table (total int, good int, bad int) as $$
+declare
+	count_all integer := 0;
+	count_good integer := 0;
+	count_bad integer := 0;
+	count_all_nh integer := 0;
+	count_bad_nh integer := 0;
+	count_all_nf integer := 0;
+	count_bad_nf integer := 0;
+	count_all_nr integer := 0;
+	count_bad_nr integer := 0;
+begin
+	CALL validation.cap_temp_io_concurrency();
+
+	CREATE SCHEMA IF NOT EXISTS errors;
+	CREATE TABLE IF NOT EXISTS errors.no_hidrografico_pq2_4_2 (like {schema}.no_hidrografico INCLUDING ALL);
+	ALTER TABLE errors.no_hidrografico_pq2_4_2 ADD COLUMN IF NOT EXISTS motivo text;
+	CREATE TABLE IF NOT EXISTS errors.no_trans_ferrov_pq2_4_2 (like {schema}.no_trans_ferrov INCLUDING ALL);
+	ALTER TABLE errors.no_trans_ferrov_pq2_4_2 ADD COLUMN IF NOT EXISTS motivo text;
+	CREATE TABLE IF NOT EXISTS errors.no_trans_rodov_pq2_4_2 (like {schema}.no_trans_rodov INCLUDING ALL);
+	ALTER TABLE errors.no_trans_rodov_pq2_4_2 ADD COLUMN IF NOT EXISTS motivo text;
+
+	if sect is null then
+		delete from errors.no_hidrografico_pq2_4_2;
+		delete from errors.no_trans_ferrov_pq2_4_2;
+		delete from errors.no_trans_rodov_pq2_4_2;
+	end if;
+
+	CALL validation.create_curso_de_agua_eixo_extremos();
+
+	drop table if exists _pq2_4_2_ids;
+	drop table if exists _pq2_4_2_nodes;
+	drop table if exists _pq2_4_2_fluxo;
+	drop table if exists _pq2_4_2_deg2;
+	drop table if exists _pq2_4_2_scoped_nh;
+	drop table if exists _pq2_4_2_bad;
+	drop table if exists _pq2_4_2_nf_extremos;
+	drop table if exists _pq2_4_2_nf_ids;
+	drop table if exists _pq2_4_2_nf_nodes;
+	drop table if exists _pq2_4_2_nf_deg2;
+	drop table if exists _pq2_4_2_scoped_nf;
+	drop table if exists _pq2_4_2_nf_raw;
+	drop table if exists _pq2_4_2_nf_grp;
+	drop table if exists _pq2_4_2_nf_bad;
+	drop table if exists _pq2_4_2_nr_extremos;
+	drop table if exists _pq2_4_2_nr_ids;
+	drop table if exists _pq2_4_2_nr_nodes;
+	drop table if exists _pq2_4_2_nr_deg2;
+	drop table if exists _pq2_4_2_scoped_nr;
+	drop table if exists _pq2_4_2_nr_raw;
+	drop table if exists _pq2_4_2_nr_grp;
+	drop table if exists _pq2_4_2_nr_bad;
+
+	-- =========================================================================
+	-- Hydrography (curso_de_agua_eixo / no_hidrografico)
+	-- =========================================================================
+	create temp table _pq2_4_2_ids (
+		identificador uuid primary key
+	) on commit drop;
+
+	insert into _pq2_4_2_ids
+	select identificador
+	from {schema}.curso_de_agua_eixo
+	where sect is null or ST_Intersects(geometria, sect);
+
+	if sect is not null then
+		insert into _pq2_4_2_ids
+		select distinct e.identificador
+		from validation.curso_de_agua_eixo_extremos e
+		where exists (
+			select 1
+			from validation.curso_de_agua_eixo_extremos seed
+			inner join _pq2_4_2_ids s on s.identificador = seed.identificador
+			where ST_X(e.geom) = ST_X(seed.geom)
+			  and ST_Y(e.geom) = ST_Y(seed.geom)
+		)
+		on conflict do nothing;
+	end if;
+
+	create temp table _pq2_4_2_nodes on commit drop as
+	select ST_X(e.geom) as x,
+	       ST_Y(e.geom) as y,
+	       count(distinct e.identificador) as degree,
+	       (array_agg(e.geom))[1] as geom,
+	       array_agg(distinct e.identificador) as ids
+	from validation.curso_de_agua_eixo_extremos e
+	inner join _pq2_4_2_ids w on w.identificador = e.identificador
+	group by ST_X(e.geom), ST_Y(e.geom);
+
+	create index on _pq2_4_2_nodes (x, y);
+
+	create temp table _pq2_4_2_fluxo on commit drop as
+	select case
+		when ST_Dimension(ST_Force2D(geometria)) = 2 then ST_Force2D(ST_Boundary(geometria))
+		else ST_Force2D(geometria)
+	end as geom
+	from {schema}.queda_de_agua
+	where geometria is not null
+	union all
+	select ST_Force2D(ST_Boundary(geometria))
+	from {schema}.zona_humida
+	where geometria is not null
+	union all
+	select case
+		when ST_Dimension(ST_Force2D(geometria)) = 2 then ST_Force2D(ST_Boundary(geometria))
+		else ST_Force2D(geometria)
+	end
+	from {schema}.barreira
+	where geometria is not null;
+
+	delete from _pq2_4_2_fluxo where geom is null;
+	create index on _pq2_4_2_fluxo using gist (geom);
+
+	create temp table _pq2_4_2_deg2 on commit drop as
+	select d.x,
+	       d.y,
+	       d.geom,
+	       not (
+	           a.nome is not distinct from b.nome and
+	           a.delimitacao_conhecida is not distinct from b.delimitacao_conhecida and
+	           a.ficticio is not distinct from b.ficticio and
+	           a.largura is not distinct from b.largura and
+	           a.id_hidrografico is not distinct from b.id_hidrografico and
+	           a.id_curso_de_agua_area is not distinct from b.id_curso_de_agua_area and
+	           a.ordem_hidrologica is not distinct from b.ordem_hidrologica and
+	           a.origem_natural is not distinct from b.origem_natural and
+	           a.valor_curso_de_agua is not distinct from b.valor_curso_de_agua and
+	           a.valor_persistencia_hidrologica is not distinct from b.valor_persistencia_hidrologica and
+	           a.valor_posicao_vertical is not distinct from b.valor_posicao_vertical
+	       ) as attr_break,
+	       exists (
+	           select 1 from _pq2_4_2_fluxo f
+	           where ST_DWithin(d.geom, f.geom, 0)
+	       ) as near_fluxo
+	from _pq2_4_2_nodes d
+	inner join {schema}.curso_de_agua_eixo a on a.identificador = d.ids[1]
+	inner join {schema}.curso_de_agua_eixo b on b.identificador = d.ids[2]
+	where d.degree = 2;
+
+	create index on _pq2_4_2_deg2 (x, y);
+
+	create temp table _pq2_4_2_scoped_nh on commit drop as
+	select n.identificador,
+	       n.valor_tipo_no_hidrografico,
+	       n.geometria,
+	       ST_X(ST_Force2D(n.geometria)) as x,
+	       ST_Y(ST_Force2D(n.geometria)) as y,
+	       count(*) over (partition by ST_X(ST_Force2D(n.geometria)), ST_Y(ST_Force2D(n.geometria))) as n_at_pt
+	from {schema}.no_hidrografico n
+	where sect is null or ST_Intersects(n.geometria, sect);
+
+	create index on _pq2_4_2_scoped_nh (x, y);
+
+	create temp table _pq2_4_2_bad (
+		identificador uuid,
+		motivo text
+	) on commit drop;
+
+	-- Check 1: Pseudo-nó at attribute alteration
+	insert into _pq2_4_2_bad (identificador, motivo)
+	select nh.identificador, 'classificacao pseudo-no'
+	from _pq2_4_2_scoped_nh nh
+	inner join _pq2_4_2_deg2 d on d.x = nh.x and d.y = nh.y
+	where d.attr_break
+	  and not d.near_fluxo
+	  and not (nh.n_at_pt = 1 and nh.valor_tipo_no_hidrografico in ('4', '5', '6'));
+
+	-- Check 2: Início / Fim only at extremidade
+	insert into _pq2_4_2_bad (identificador, motivo)
+	select nh.identificador, 'inicio/fim fora da extremidade'
+	from _pq2_4_2_scoped_nh nh
+	inner join _pq2_4_2_nodes v on v.x = nh.x and v.y = nh.y
+	where nh.valor_tipo_no_hidrografico in ('1', '2')
+	  and v.degree <> 1;
+
+	-- Check 3: Limite do trabalho on AT boundary
+	insert into _pq2_4_2_bad (identificador, motivo)
+	select nh.identificador, 'limite do trabalho fora do limite da AT'
+	from _pq2_4_2_scoped_nh nh
+	where nh.valor_tipo_no_hidrografico = '8'
+	  and not exists (
+	      select 1
+	      from validation.area_trabalho_multi adt
+	      where ST_Covers(ST_Boundary(adt.geometria), nh.geometria)
+	  );
+
+	insert into errors.no_hidrografico_pq2_4_2
+	select n.*, b.motivo
+	from {schema}.no_hidrografico n
+	inner join (
+		select distinct on (identificador) identificador, motivo
+		from _pq2_4_2_bad
+		order by identificador, motivo
+	) b on b.identificador = n.identificador
+	on conflict (identificador) do nothing;
+
+	select count(*)::int from _pq2_4_2_scoped_nh into count_all_nh;
+	select count(distinct identificador)::int from _pq2_4_2_bad into count_bad_nh;
+
+	-- =========================================================================
+	-- Railway (seg_via_ferrea / no_trans_ferrov)
+	-- =========================================================================
+	create temp table _pq2_4_2_nf_extremos on commit drop as
+	select identificador,
+	       valor_posicao_vertical_transportes as zpos,
+	       ST_X(ST_Force2D(ST_StartPoint(geometria))) as x,
+	       ST_Y(ST_Force2D(ST_StartPoint(geometria))) as y,
+	       ST_Z(ST_StartPoint(geometria)) as z
+	from {schema}.seg_via_ferrea
+	where geometria is not null
+	union all
+	select identificador,
+	       valor_posicao_vertical_transportes,
+	       ST_X(ST_Force2D(ST_EndPoint(geometria))),
+	       ST_Y(ST_Force2D(ST_EndPoint(geometria))),
+	       ST_Z(ST_EndPoint(geometria))
+	from {schema}.seg_via_ferrea
+	where geometria is not null;
+
+	create index on _pq2_4_2_nf_extremos (identificador);
+	create index on _pq2_4_2_nf_extremos (x, y);
+
+	create temp table _pq2_4_2_nf_ids (
+		identificador uuid primary key
+	) on commit drop;
+
+	insert into _pq2_4_2_nf_ids
+	select identificador
+	from {schema}.seg_via_ferrea
+	where sect is null or ST_Intersects(geometria, sect);
+
+	if sect is not null then
+		insert into _pq2_4_2_nf_ids
+		select distinct e.identificador
+		from _pq2_4_2_nf_extremos e
+		where exists (
+			select 1
+			from _pq2_4_2_nf_extremos seed
+			inner join _pq2_4_2_nf_ids s on s.identificador = seed.identificador
+			where e.x = seed.x
+			  and e.y = seed.y
+		)
+		on conflict do nothing;
+	end if;
+
+	create temp table _pq2_4_2_nf_nodes on commit drop as
+	select e.x,
+	       e.y,
+	       e.zpos,
+	       avg(e.z) as z,
+	       count(distinct e.identificador) as degree,
+	       array_agg(distinct e.identificador) as ids
+	from _pq2_4_2_nf_extremos e
+	inner join _pq2_4_2_nf_ids w on w.identificador = e.identificador
+	group by e.x, e.y, e.zpos;
+
+	create index on _pq2_4_2_nf_nodes (x, y);
+
+	create temp table _pq2_4_2_nf_deg2 on commit drop as
+	select d.x,
+	       d.y,
+	       d.zpos,
+	       not (
+	           a.eletrific is not distinct from b.eletrific and
+	           a.gestao is not distinct from b.gestao and
+	           a.velocidade_max is not distinct from b.velocidade_max and
+	           a.valor_categoria_bitola is not distinct from b.valor_categoria_bitola and
+	           a.valor_estado_linha_ferrea is not distinct from b.valor_estado_linha_ferrea and
+	           a.valor_posicao_vertical_transportes is not distinct from b.valor_posicao_vertical_transportes and
+	           a.valor_tipo_linha_ferrea is not distinct from b.valor_tipo_linha_ferrea and
+	           a.valor_tipo_troco_via_ferrea is not distinct from b.valor_tipo_troco_via_ferrea and
+	           a.valor_via_ferrea is not distinct from b.valor_via_ferrea and
+	           a.jurisdicao is not distinct from b.jurisdicao
+	       ) as attr_break
+	from _pq2_4_2_nf_nodes d
+	inner join {schema}.seg_via_ferrea a on a.identificador = d.ids[1]
+	inner join {schema}.seg_via_ferrea b on b.identificador = d.ids[2]
+	where d.degree = 2;
+
+	create index on _pq2_4_2_nf_deg2 (x, y, zpos);
+
+	create temp table _pq2_4_2_nf_raw on commit drop as
+	select n.identificador,
+	       n.valor_tipo_no_trans_ferrov,
+	       n.geometria,
+	       ST_X(ST_Force2D(n.geometria)) as x,
+	       ST_Y(ST_Force2D(n.geometria)) as y,
+	       ST_Z(n.geometria) as z
+	from {schema}.no_trans_ferrov n
+	where sect is null or ST_Intersects(n.geometria, sect);
+
+	create index on _pq2_4_2_nf_raw (x, y);
+
+	-- Assign each node to the junction group (x, y, zpos) with the closest Z
+	create temp table _pq2_4_2_nf_grp on commit drop as
+	select distinct on (r.identificador)
+	       r.identificador,
+	       g.zpos,
+	       g.degree
+	from _pq2_4_2_nf_raw r
+	inner join _pq2_4_2_nf_nodes g on g.x = r.x and g.y = r.y
+	order by r.identificador, abs(g.z - r.z);
+
+	create temp table _pq2_4_2_scoped_nf on commit drop as
+	select r.identificador,
+	       r.valor_tipo_no_trans_ferrov,
+	       r.geometria,
+	       r.x,
+	       r.y,
+	       g.zpos,
+	       coalesce(g.degree, 0) as degree,
+	       count(*) over (partition by r.x, r.y, g.zpos) as n_at_pt
+	from _pq2_4_2_nf_raw r
+	left join _pq2_4_2_nf_grp g on g.identificador = r.identificador;
+
+	create index on _pq2_4_2_scoped_nf (x, y);
+
+	create temp table _pq2_4_2_nf_bad (
+		identificador uuid,
+		motivo text
+	) on commit drop;
+
+	-- Check 1: Pseudo-nó at attribute alteration (except Paragem '5')
+	insert into _pq2_4_2_nf_bad (identificador, motivo)
+	select nf.identificador, 'classificacao pseudo-no'
+	from _pq2_4_2_scoped_nf nf
+	inner join _pq2_4_2_nf_deg2 d on d.x = nf.x and d.y = nf.y and d.zpos = nf.zpos
+	where d.attr_break
+	  and not (nf.n_at_pt = 1 and nf.valor_tipo_no_trans_ferrov in ('3', '5'));
+
+	-- Check 2: Fim da via ferroviária ('4') only at extremidade
+	insert into _pq2_4_2_nf_bad (identificador, motivo)
+	select nf.identificador, 'fim da via fora da extremidade'
+	from _pq2_4_2_scoped_nf nf
+	where nf.valor_tipo_no_trans_ferrov = '4'
+	  and nf.zpos is not null
+	  and nf.degree <> 1;
+
+	-- Check 3: Limite do trabalho ('7') only on AT boundary
+	insert into _pq2_4_2_nf_bad (identificador, motivo)
+	select nf.identificador, 'limite do trabalho fora do limite da AT'
+	from _pq2_4_2_scoped_nf nf
+	where nf.valor_tipo_no_trans_ferrov = '7'
+	  and not exists (
+	      select 1
+	      from validation.area_trabalho_multi adt
+	      where ST_Covers(ST_Boundary(adt.geometria), nf.geometria)
+	  );
+
+	-- Check 4: Passagem de nível ('2') on Funcional ('5') railway requires coincident road Passagem de nível ('2')
+	insert into _pq2_4_2_nf_bad (identificador, motivo)
+	select nf.identificador, 'passagem de nivel sem no rodoviario coincidente'
+	from _pq2_4_2_scoped_nf nf
+	where nf.valor_tipo_no_trans_ferrov = '2'
+	  and exists (
+	      select 1
+	      from {schema}.seg_via_ferrea svf
+	      where svf.valor_estado_linha_ferrea = '5'
+	        and svf.geometria && nf.geometria
+	        and ST_Intersects(ST_Force2D(svf.geometria), ST_Force2D(nf.geometria))
+	  )
+	  and not exists (
+	      select 1
+	      from {schema}.no_trans_rodov nr
+	      where nr.valor_tipo_no_trans_rodov = '2'
+	        and nr.geometria && nf.geometria
+	        and ST_X(ST_Force2D(nr.geometria)) = nf.x
+	        and ST_Y(ST_Force2D(nr.geometria)) = nf.y
+	  );
+
+	insert into errors.no_trans_ferrov_pq2_4_2
+	select n.*, b.motivo
+	from {schema}.no_trans_ferrov n
+	inner join (
+		select distinct on (identificador) identificador, motivo
+		from _pq2_4_2_nf_bad
+		order by identificador, motivo
+	) b on b.identificador = n.identificador
+	on conflict (identificador) do nothing;
+
+	select count(*)::int from _pq2_4_2_scoped_nf into count_all_nf;
+	select count(distinct identificador)::int from _pq2_4_2_nf_bad into count_bad_nf;
+
+	-- =========================================================================
+	-- Road (seg_via_rodov / no_trans_rodov)
+	-- =========================================================================
+	create temp table _pq2_4_2_nr_extremos on commit drop as
+	select identificador,
+	       valor_posicao_vertical_transportes as zpos,
+	       ST_X(ST_Force2D(ST_StartPoint(geometria))) as x,
+	       ST_Y(ST_Force2D(ST_StartPoint(geometria))) as y,
+	       ST_Z(ST_StartPoint(geometria)) as z
+	from {schema}.seg_via_rodov
+	where geometria is not null
+	union all
+	select identificador,
+	       valor_posicao_vertical_transportes,
+	       ST_X(ST_Force2D(ST_EndPoint(geometria))),
+	       ST_Y(ST_Force2D(ST_EndPoint(geometria))),
+	       ST_Z(ST_EndPoint(geometria))
+	from {schema}.seg_via_rodov
+	where geometria is not null;
+
+	create index on _pq2_4_2_nr_extremos (identificador);
+	create index on _pq2_4_2_nr_extremos (x, y);
+
+	create temp table _pq2_4_2_nr_ids (
+		identificador uuid primary key
+	) on commit drop;
+
+	insert into _pq2_4_2_nr_ids
+	select identificador
+	from {schema}.seg_via_rodov
+	where sect is null or ST_Intersects(geometria, sect);
+
+	if sect is not null then
+		insert into _pq2_4_2_nr_ids
+		select distinct e.identificador
+		from _pq2_4_2_nr_extremos e
+		where exists (
+			select 1
+			from _pq2_4_2_nr_extremos seed
+			inner join _pq2_4_2_nr_ids s on s.identificador = seed.identificador
+			where e.x = seed.x
+			  and e.y = seed.y
+		)
+		on conflict do nothing;
+	end if;
+
+	create temp table _pq2_4_2_nr_nodes on commit drop as
+	select e.x,
+	       e.y,
+	       e.zpos,
+	       avg(e.z) as z,
+	       count(distinct e.identificador) as degree,
+	       array_agg(distinct e.identificador) as ids
+	from _pq2_4_2_nr_extremos e
+	inner join _pq2_4_2_nr_ids w on w.identificador = e.identificador
+	group by e.x, e.y, e.zpos;
+
+	create index on _pq2_4_2_nr_nodes (x, y);
+
+	create temp table _pq2_4_2_nr_deg2 on commit drop as
+	select d.x,
+	       d.y,
+	       d.zpos,
+	       not (
+	           a.gestao is not distinct from b.gestao and
+	           a.largura_via_rodov is not distinct from b.largura_via_rodov and
+	           a.multipla_faixa_rodagem is not distinct from b.multipla_faixa_rodagem and
+	           a.num_vias_transito is not distinct from b.num_vias_transito and
+	           a.pavimentado is not distinct from b.pavimentado and
+	           a.velocidade_max is not distinct from b.velocidade_max and
+	           a.jurisdicao is not distinct from b.jurisdicao and
+	           a.valor_caract_fisica_rodov is not distinct from b.valor_caract_fisica_rodov and
+	           a.valor_estado_via_rodov is not distinct from b.valor_estado_via_rodov and
+	           a.valor_posicao_vertical_transportes is not distinct from b.valor_posicao_vertical_transportes and
+	           a.valor_restricao_acesso is not distinct from b.valor_restricao_acesso and
+	           a.valor_sentido is not distinct from b.valor_sentido and
+	           a.valor_tipo_troco_rodoviario is not distinct from b.valor_tipo_troco_rodoviario
+	       ) as attr_break
+	from _pq2_4_2_nr_nodes d
+	inner join {schema}.seg_via_rodov a on a.identificador = d.ids[1]
+	inner join {schema}.seg_via_rodov b on b.identificador = d.ids[2]
+	where d.degree = 2;
+
+	create index on _pq2_4_2_nr_deg2 (x, y, zpos);
+
+	create temp table _pq2_4_2_nr_raw on commit drop as
+	select n.identificador,
+	       n.valor_tipo_no_trans_rodov,
+	       n.geometria,
+	       ST_X(ST_Force2D(n.geometria)) as x,
+	       ST_Y(ST_Force2D(n.geometria)) as y,
+	       ST_Z(n.geometria) as z
+	from {schema}.no_trans_rodov n
+	where sect is null or ST_Intersects(n.geometria, sect);
+
+	create index on _pq2_4_2_nr_raw (x, y);
+
+	-- Assign each node to the junction group (x, y, zpos) with the closest Z
+	create temp table _pq2_4_2_nr_grp on commit drop as
+	select distinct on (r.identificador)
+	       r.identificador,
+	       g.zpos,
+	       g.degree
+	from _pq2_4_2_nr_raw r
+	inner join _pq2_4_2_nr_nodes g on g.x = r.x and g.y = r.y
+	order by r.identificador, abs(g.z - r.z);
+
+	create temp table _pq2_4_2_scoped_nr on commit drop as
+	select r.identificador,
+	       r.valor_tipo_no_trans_rodov,
+	       r.geometria,
+	       r.x,
+	       r.y,
+	       g.zpos,
+	       coalesce(g.degree, 0) as degree,
+	       count(*) over (partition by r.x, r.y, g.zpos) as n_at_pt
+	from _pq2_4_2_nr_raw r
+	left join _pq2_4_2_nr_grp g on g.identificador = r.identificador;
+
+	create index on _pq2_4_2_scoped_nr (x, y);
+
+	create temp table _pq2_4_2_nr_bad (
+		identificador uuid,
+		motivo text
+	) on commit drop;
+
+	-- Check 1: Pseudo-nó at attribute alteration (except Infraestrutura '5')
+	insert into _pq2_4_2_nr_bad (identificador, motivo)
+	select nr.identificador, 'classificacao pseudo-no'
+	from _pq2_4_2_scoped_nr nr
+	inner join _pq2_4_2_nr_deg2 d on d.x = nr.x and d.y = nr.y and d.zpos = nr.zpos
+	where d.attr_break
+	  and not (nr.n_at_pt = 1 and nr.valor_tipo_no_trans_rodov in ('3', '5'));
+
+	-- Check 2: Fim da via rodoviária ('4') only at extremidade
+	insert into _pq2_4_2_nr_bad (identificador, motivo)
+	select nr.identificador, 'fim da via fora da extremidade'
+	from _pq2_4_2_scoped_nr nr
+	where nr.valor_tipo_no_trans_rodov = '4'
+	  and nr.zpos is not null
+	  and nr.degree <> 1;
+
+	-- Check 3: Limite do trabalho ('7') only on AT boundary
+	insert into _pq2_4_2_nr_bad (identificador, motivo)
+	select nr.identificador, 'limite do trabalho fora do limite da AT'
+	from _pq2_4_2_scoped_nr nr
+	where nr.valor_tipo_no_trans_rodov = '7'
+	  and not exists (
+	      select 1
+	      from validation.area_trabalho_multi adt
+	      where ST_Covers(ST_Boundary(adt.geometria), nr.geometria)
+	  );
+
+	-- Check 4: Passagem de nível ('2') on Funcional ('5') railway requires coincident rail Passagem de nível ('2')
+	insert into _pq2_4_2_nr_bad (identificador, motivo)
+	select nr.identificador, 'passagem de nivel sem no ferroviario coincidente'
+	from _pq2_4_2_scoped_nr nr
+	where nr.valor_tipo_no_trans_rodov = '2'
+	  and exists (
+	      select 1
+	      from {schema}.seg_via_ferrea svf
+	      where svf.valor_estado_linha_ferrea = '5'
+	        and svf.geometria && nr.geometria
+	        and ST_Intersects(ST_Force2D(svf.geometria), ST_Force2D(nr.geometria))
+	  )
+	  and not exists (
+	      select 1
+	      from {schema}.no_trans_ferrov nf
+	      where nf.valor_tipo_no_trans_ferrov = '2'
+	        and nf.geometria && nr.geometria
+	        and ST_X(ST_Force2D(nf.geometria)) = nr.x
+	        and ST_Y(ST_Force2D(nf.geometria)) = nr.y
+	  );
+
+	insert into errors.no_trans_rodov_pq2_4_2
+	select n.*, b.motivo
+	from {schema}.no_trans_rodov n
+	inner join (
+		select distinct on (identificador) identificador, motivo
+		from _pq2_4_2_nr_bad
+		order by identificador, motivo
+	) b on b.identificador = n.identificador
+	on conflict (identificador) do nothing;
+
+	select count(*)::int from _pq2_4_2_scoped_nr into count_all_nr;
+	select count(distinct identificador)::int from _pq2_4_2_nr_bad into count_bad_nr;
+
+	count_all := count_all_nh + count_all_nf + count_all_nr;
+	count_bad := count_bad_nh + count_bad_nf + count_bad_nr;
+	count_good := count_all - count_bad;
+
+	return query select count_all as total, count_good as good, count_bad as bad;
+end;
+$$ language plpgsql;
+
+create or replace function validation.pq2_4_2_validation (ndd integer, _args json) returns table (total int, good int, bad int) as $$
+begin
+	return query select * from validation.pq2_4_2_validation(ndd, null::geometry, _args);
+end;
+$$ language plpgsql;
+
+
 create or replace function validation.rg_min_area (rg text, tabela text, minv int) returns table (total int, good int, bad int) as $$
 declare 
 	count_all integer := 0;
@@ -4042,7 +4627,7 @@ begin
 			n.identificador,
 			CASE 
 				WHEN COUNT(*) OVER (PARTITION BY n.geometria) = 1 
-					AND n.valor_tipo_no_hidrografico = '3' 
+					AND n.valor_tipo_no_hidrografico IN ('3', '5', '6')
 				THEN 'good'
 				ELSE 'bad'
 			END AS classification
@@ -4097,7 +4682,7 @@ begin
 			n.identificador,
 			CASE 
 				WHEN COUNT(*) OVER (PARTITION BY n.geometria) = 1 
-					AND n.valor_tipo_no_hidrografico = '3' 
+					AND n.valor_tipo_no_hidrografico IN ('3', '5', '6')
 				THEN 'good'
 				ELSE 'bad'
 			END AS classification
