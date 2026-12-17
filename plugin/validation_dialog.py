@@ -1759,8 +1759,15 @@ class ValidateProcess(QThread):
                     "update validation.rules set total = 0, good = 0, bad = 0 \
                         where '{}' =any(versoes) and run=true;".format(self.vrs))
             else:
+                self.pgutils.run_query_with_conn(self.actconn,
+                    "delete from validation.run_sections; \
+                    insert into validation.run_sections (identificador, geometria, min_x, min_y, ord) \
+                    select identificador, geometria, ST_XMin(geometria), ST_YMin(geometria), \
+                        row_number() over (order by ST_XMin(geometria), ST_YMin(geometria), identificador) \
+                    from (select distinct on (ST_AsEWKB(geometria)) identificador::text as identificador, geometria \
+                        from {} where {} order by ST_AsEWKB(geometria), identificador::text) s;".format(self.areaTable, fltr))
                 sections = self.pgutils.run_query_with_conn(self.actconn,
-                    "select identificador from {} where {};".format(self.areaTable, fltr))
+                    "select identificador from validation.run_sections order by ord;")
 
             rules = self.pgutils.run_query_with_conn(self.actconn,
                 "select code, name from {} \

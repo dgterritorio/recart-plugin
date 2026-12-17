@@ -466,13 +466,28 @@ begin
 end; $$;
 */
 
--- Assigns each geometry to exactly one cell of an axis-aligned grid (validation.area_trabalho_grid):
--- cells own their left/bottom edges but not their right/top edges, so per-section counts can be summed.
+-- Sections selected for the current section run, without duplicate geometries (filled by the validation dialog before the run).
+create table if not exists validation.run_sections (
+	identificador text primary key,
+	geometria geometry not null,
+	min_x double precision not null,
+	min_y double precision not null,
+	ord int not null
+);
+create index if not exists run_sections_geometria_idx on validation.run_sections using gist(geometria);
+
+-- A feature is owned by the selected section with the lowest (min_x, min_y, ord) that intersects it, so each
+-- feature is counted once and per-section counts can be summed. Callers must also filter by ST_Intersects(geom, sect).
+-- A null sect (whole dataset) or an empty validation.run_sections owns everything.
 create or replace function validation.owned_by(geom geometry, sect geometry) returns boolean
-language sql immutable parallel safe as $$
-	select ST_X(p) >= ST_XMin(sect) and ST_X(p) < ST_XMax(sect)
-	   and ST_Y(p) >= ST_YMin(sect) and ST_Y(p) < ST_YMax(sect)
-	from (select ST_PointOnSurface(geom) as p) s
+language sql stable parallel safe as $$
+	select sect is null or not exists (
+		select 1 from validation.run_sections s
+		where s.geometria && geom
+			and ((s.min_x, s.min_y) < (ST_XMin(sect), ST_YMin(sect))
+				or (s.min_x = ST_XMin(sect) and s.min_y = ST_YMin(sect)
+					and s.ord < (select min(r.ord) from validation.run_sections r where r.geometria = sect)))
+			and ST_Intersects(s.geometria, geom))
 $$;
 
 create or replace procedure validation.do_validation(nd1 bool, vrs varchar, area_tbl varchar, _code varchar, _sec_code varchar, _args json) language plpgsql as $$
@@ -944,13 +959,13 @@ begin
 	for tabela in execute tabelas
 	loop 
 		-- RAISE NOTICE '-------------------------- table % -------------------------------------------------', rec.f_table_name;
-		execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON''', tabela) INTO all_aux;
+		execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela, sect) INTO all_aux;
 		-- RAISE NOTICE 'All is % for table %', all_aux, rec.f_table_name;
 		count_all := count_all + all_aux;
 		-- execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and st_area(geometria) >= %s and ST_Intersects(geometria, %s)', tabela, cvalue, sect) INTO good_aux;
 		-- RAISE NOTICE 'Good is % for table %', good_aux, rec.f_table_name;
 		-- count_good := count_good + good_aux;
-		execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and st_area(geometria) < %s and ST_Intersects(geometria, %L)', tabela, cvalue, sect) INTO bad_aux;
+		execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and st_area(geometria) < %s and ST_Intersects(geometria, %3$L) and validation.owned_by(geometria, %3$L)', tabela, cvalue, sect) INTO bad_aux;
 		-- RAISE NOTICE 'Bad is % for table %', bad_aux, rec.f_table_name;
 		count_bad := count_bad + bad_aux;
 	
@@ -961,7 +976,7 @@ begin
 			-- raise notice '%', tbl;
 			execute format('CREATE TABLE IF NOT exists %s (like {schema}.%I INCLUDING ALL)', tabela_erro, tabela);
 			-- execute format('delete from %s', tabela_erro);
-			execute format('insert into %s select * from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and st_area(geometria) < %s and ST_Intersects(geometria, %L) on conflict (identificador) do nothing', tabela_erro, tabela, cvalue, sect);
+			execute format('insert into %s select * from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and st_area(geometria) < %s and ST_Intersects(geometria, %4$L) and validation.owned_by(geometria, %4$L) on conflict (identificador) do nothing', tabela_erro, tabela, cvalue, sect);
 		end if;
 	end loop;
 	select (count_all - count_bad) into count_good;
@@ -2050,17 +2065,17 @@ begin
 	for tabela in select unnest(tabelas)
 	loop 
 		RAISE NOTICE '-------------------------- table % -------------------------------------------------', tabela;
-		execute format('select count(*) from {schema}.%I', tabela) INTO all_aux;
+		execute format('select count(*) from {schema}.%I where ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela, sect) INTO all_aux;
 		RAISE NOTICE 'All is % for table %', all_aux, tabela;
 		count_all := count_all + all_aux;
 	
 		execute format('select count(t.*) from {schema}.%I t, validation.area_trabalho_multi adt
-			where ST_Intersects(t.geometria, %L) and St_Contains(adt.geometria, t.geometria)', tabela, sect) INTO good_aux;
+			where ST_Intersects(t.geometria, %2$L) and validation.owned_by(t.geometria, %2$L) and St_Contains(adt.geometria, t.geometria)', tabela, sect) INTO good_aux;
 		RAISE NOTICE 'Good is % for table %', good_aux, tabela;
 		count_good := count_good + good_aux;
 	
 		execute format('select count(t.*) from {schema}.%I t, validation.area_trabalho_multi adt
-			where ST_Intersects(t.geometria, %L) and not St_Contains(adt.geometria, t.geometria)', tabela, sect) INTO bad_aux;
+			where ST_Intersects(t.geometria, %2$L) and validation.owned_by(t.geometria, %2$L) and not St_Contains(adt.geometria, t.geometria)', tabela, sect) INTO bad_aux;
 		RAISE NOTICE 'Bad is % for table %', bad_aux, tabela;
 		count_bad := count_bad + bad_aux;
 
@@ -2070,9 +2085,9 @@ begin
 			tabela_erro := 'errors.' || tabela || '_rg_5';
 			-- raise notice '%', tbl;
 			execute format('CREATE TABLE IF NOT exists %s (like {schema}.%I INCLUDING ALL)', tabela_erro, tabela);
-			execute format('delete from %s', tabela_erro);
+			execute format('delete from %1$s where ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela_erro, sect);
 			execute format('insert into %1$s select t.* from {schema}.%2$I t, validation.area_trabalho_multi adt
-				where ST_Intersects(t.geometria, %3$L) and not St_Contains(adt.geometria, t.geometria) on conflict ON constraint %4$s_pkey do nothing', tabela_erro, tabela, sect, tabela || '_rg_5');
+				where ST_Intersects(t.geometria, %3$L) and validation.owned_by(t.geometria, %3$L) and not St_Contains(adt.geometria, t.geometria) on conflict ON constraint %4$s_pkey do nothing', tabela_erro, tabela, sect, tabela || '_rg_5');
 		end if;
 	end loop;
 	return query select count_all as total, count_good as good, count_bad as bad;
@@ -2420,10 +2435,10 @@ begin
 	tabelas := 'select f_table_name, f_geometry_column from geometry_columns where f_table_schema = ''{schema}'' and (type = ''LINESTRING'') and LEFT(f_table_name, 1) != ''_'' and LEFT(f_table_name, 3) != ''ls_'' and f_geometry_column = ''geometria''';
 	for tabela in execute tabelas
 	loop
-		execute format('select count(*) from {schema}.%I', tabela) INTO all_aux;
+		execute format('select count(*) from {schema}.%I where ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela, sect) INTO all_aux;
 		count_all := count_all + all_aux;
 
-		execute format('select count(*) from {schema}.%I where not st_issimple(geometria) and ST_Intersects(geometria, %L)', tabela, sect) INTO bad_aux;
+		execute format('select count(*) from {schema}.%I where not st_issimple(geometria) and ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela, sect) INTO bad_aux;
 		count_bad := count_bad + bad_aux;
 
 		if bad_aux > 0 then
@@ -2434,17 +2449,17 @@ begin
 			execute format('CREATE TABLE IF NOT exists %s (like {schema}.%I INCLUDING ALL)', tabela_erro, tabela);
 			execute format('ALTER TABLE %s ADD COLUMN IF NOT EXISTS motivo TEXT NULL', tabela_erro);
 
-			execute format('insert into %s select t.*, ''not simple'' from {schema}.%I t where not st_issimple(geometria) and ST_Intersects(geometria, %L) ON CONFLICT (identificador) DO NOTHING', tabela_erro, tabela, sect);
+			execute format('insert into %s select t.*, ''not simple'' from {schema}.%I t where not st_issimple(geometria) and ST_Intersects(geometria, %3$L) and validation.owned_by(geometria, %3$L) ON CONFLICT (identificador) DO NOTHING', tabela_erro, tabela, sect);
 		end if;
 	end loop;
 
 	tabelas := 'select f_table_name, f_geometry_column from geometry_columns where f_table_schema = ''{schema}'' and (type = ''POLYGON'' or type = ''MULTIPOLYGON'') and coord_dimension = 2 and LEFT(f_table_name, 1) != ''_'' and LEFT(f_table_name, 3) != ''ls_'' and f_geometry_column = ''geometria''';
 	for tabela in execute tabelas
 	loop
-		execute format('select count(*) from {schema}.%I', tabela) INTO all_aux;
+		execute format('select count(*) from {schema}.%I where ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela, sect) INTO all_aux;
 		count_all := count_all + all_aux;
 
-		execute format('select count(*) from {schema}.%I where not st_isvalid(geometria) and ST_Intersects(geometria, %L)', tabela, sect) INTO bad_aux;
+		execute format('select count(*) from {schema}.%I where not st_isvalid(geometria) and ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela, sect) INTO bad_aux;
 		count_bad := count_bad + bad_aux;
 
 		if bad_aux > 0 then
@@ -2455,7 +2470,7 @@ begin
 			execute format('CREATE TABLE IF NOT exists %s (like {schema}.%I INCLUDING ALL)', tabela_erro, tabela);
 			execute format('ALTER TABLE %s ADD COLUMN IF NOT EXISTS motivo TEXT NULL', tabela_erro);
 
-			execute format('insert into %s select t.*, st_isvalidreason(geometria) from {schema}.%I t where not st_isvalid(geometria) and ST_Intersects(geometria, %L) ON CONFLICT (identificador) DO NOTHING', tabela_erro, tabela, sect);
+			execute format('insert into %s select t.*, st_isvalidreason(geometria) from {schema}.%I t where not st_isvalid(geometria) and ST_Intersects(geometria, %3$L) and validation.owned_by(geometria, %3$L) ON CONFLICT (identificador) DO NOTHING', tabela_erro, tabela, sect);
 		end if;
 	end loop;
 
@@ -2852,7 +2867,7 @@ begin
 	CREATE SCHEMA IF NOT EXISTS errors;
 
 	-- valid geometries (is_valid && is_simple)
-	rec_aux := (select validation.valid_simple());
+	rec_aux := (select validation.valid_simple(sect));
 	count_all := count_all + rec_aux.total;
 	count_bad := count_bad + rec_aux.bad;
 
@@ -2860,13 +2875,13 @@ begin
 
 	for tabela in execute tabelas
 	loop 
-		execute format('select count(*) from {schema}.%I', tabela) INTO all_aux;
+		execute format('select count(*) from {schema}.%I where ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela, sect) INTO all_aux;
 		count_all := count_all + all_aux;
 
 		execute format(
 			'select count(*) from {schema}.%1$I t, validation.area_trabalho_multi adt
 			where st_3dlength(t.geometria) < %2$s
-			and ST_Intersects(t.geometria, %3$L)
+			and ST_Intersects(t.geometria, %3$L) and validation.owned_by(t.geometria, %3$L)
 			and not ST_Intersects(t.geometria, ST_Boundary(adt.geometria))', tabela, cvalue, sect) INTO bad_aux;
 		count_bad := count_bad + bad_aux;
 
@@ -2877,7 +2892,7 @@ begin
 			execute format(
 				'insert into %1$s select t.*, ''min length'' from {schema}.%2$I t, validation.area_trabalho_multi adt
 				where st_3dlength(t.geometria) < %3$s
-				and ST_Intersects(t.geometria, %4$L)
+				and ST_Intersects(t.geometria, %4$L) and validation.owned_by(t.geometria, %4$L)
 				and not ST_Intersects(t.geometria, ST_Boundary(adt.geometria))
 				on conflict (identificador) do nothing', tabela_erro, tabela, cvalue, sect);
 		end if;
@@ -3511,9 +3526,9 @@ declare
 
 	tabela_erro text;
 begin
-	execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON''', tabela) into count_all;
-	execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and ST_Intersects(geometria, %L) and st_area(geometria) >= %s', tabela, sect, minv) into count_good;
-	execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and ST_Intersects(geometria, %L) and st_area(geometria) < %s', tabela, sect, minv) into count_bad;
+	execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela, sect) into count_all;
+	execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L) and st_area(geometria) >= %3$s', tabela, sect, minv) into count_good;
+	execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L) and st_area(geometria) < %3$s', tabela, sect, minv) into count_bad;
 
 	if count_bad > 0 then
 		create schema if not exists errors;
@@ -3521,8 +3536,8 @@ begin
 		tabela_erro := 'errors.' || tabela || '_' || rg;
 		-- raise notice '%', tbl;
 		execute format('create table if not exists %s (like {schema}.%I INCLUDING ALL)', tabela_erro, tabela);
-		execute format('delete from %s', tabela_erro);
-		execute format('insert into %s select * from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and ST_Intersects(geometria, %L) and st_area(geometria) < %s', tabela_erro, tabela, sect, minv);
+		execute format('delete from %1$s where ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela_erro, sect);
+		execute format('insert into %s select * from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and ST_Intersects(geometria, %3$L) and validation.owned_by(geometria, %3$L) and st_area(geometria) < %4$s', tabela_erro, tabela, sect, minv);
 	end if;
 
 	return query select count_all as total, count_good as good, count_bad as bad;
