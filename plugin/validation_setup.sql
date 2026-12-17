@@ -466,6 +466,15 @@ begin
 end; $$;
 */
 
+-- Assigns each geometry to exactly one cell of an axis-aligned grid (validation.area_trabalho_grid):
+-- cells own their left/bottom edges but not their right/top edges, so per-section counts can be summed.
+create or replace function validation.owned_by(geom geometry, sect geometry) returns boolean
+language sql immutable parallel safe as $$
+	select ST_X(p) >= ST_XMin(sect) and ST_X(p) < ST_XMax(sect)
+	   and ST_Y(p) >= ST_YMin(sect) and ST_Y(p) < ST_YMax(sect)
+	from (select ST_PointOnSurface(geom) as p) s
+$$;
+
 create or replace procedure validation.do_validation(nd1 bool, vrs varchar, area_tbl varchar, _code varchar, _sec_code varchar, _args json) language plpgsql as $$
 declare 
 	tbl text;
@@ -4442,7 +4451,7 @@ begin
 		JOIN {schema}.curso_de_agua_eixo b 
 			ON a.valor_posicao_vertical = b.valor_posicao_vertical
 			AND ST_Intersects(a.geometria, b.geometria)
-		WHERE ST_Intersects(a.geometria, sect) AND a.identificador != b.identificador
+		WHERE ST_Intersects(a.geometria, sect) AND validation.owned_by(a.geometria, sect) AND a.identificador != b.identificador
 		GROUP BY a.identificador
 	),
 	bad_rows AS (
