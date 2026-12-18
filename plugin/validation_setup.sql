@@ -466,6 +466,30 @@ begin
 end; $$;
 */
 
+-- Sections selected for the current section run, without duplicate geometries (filled by the validation dialog before the run).
+create table if not exists validation.run_sections (
+	identificador text primary key,
+	geometria geometry not null,
+	min_x double precision not null,
+	min_y double precision not null,
+	ord int not null
+);
+create index if not exists run_sections_geometria_idx on validation.run_sections using gist(geometria);
+
+-- A feature is owned by the selected section with the lowest (min_x, min_y, ord) that intersects it, so each
+-- feature is counted once and per-section counts can be summed. Callers must also filter by ST_Intersects(geom, sect).
+-- A null sect (whole dataset) or an empty validation.run_sections owns everything.
+create or replace function validation.owned_by(geom geometry, sect geometry) returns boolean
+language sql stable parallel safe as $$
+	select sect is null or not exists (
+		select 1 from validation.run_sections s
+		where s.geometria && geom
+			and ((s.min_x, s.min_y) < (ST_XMin(sect), ST_YMin(sect))
+				or (s.min_x = ST_XMin(sect) and s.min_y = ST_YMin(sect)
+					and s.ord < (select min(r.ord) from validation.run_sections r where r.geometria = sect)))
+			and ST_Intersects(s.geometria, geom))
+$$;
+
 create or replace procedure validation.do_validation(nd1 bool, vrs varchar, area_tbl varchar, _code varchar, _sec_code varchar, _args json) language plpgsql as $$
 declare 
 	tbl text;
@@ -935,13 +959,13 @@ begin
 	for tabela in execute tabelas
 	loop 
 		-- RAISE NOTICE '-------------------------- table % -------------------------------------------------', rec.f_table_name;
-		execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON''', tabela) INTO all_aux;
+		execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela, sect) INTO all_aux;
 		-- RAISE NOTICE 'All is % for table %', all_aux, rec.f_table_name;
 		count_all := count_all + all_aux;
 		-- execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and st_area(geometria) >= %s and ST_Intersects(geometria, %s)', tabela, cvalue, sect) INTO good_aux;
 		-- RAISE NOTICE 'Good is % for table %', good_aux, rec.f_table_name;
 		-- count_good := count_good + good_aux;
-		execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and st_area(geometria) < %s and ST_Intersects(geometria, %L)', tabela, cvalue, sect) INTO bad_aux;
+		execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and st_area(geometria) < %s and ST_Intersects(geometria, %3$L) and validation.owned_by(geometria, %3$L)', tabela, cvalue, sect) INTO bad_aux;
 		-- RAISE NOTICE 'Bad is % for table %', bad_aux, rec.f_table_name;
 		count_bad := count_bad + bad_aux;
 	
@@ -952,7 +976,7 @@ begin
 			-- raise notice '%', tbl;
 			execute format('CREATE TABLE IF NOT exists %s (like {schema}.%I INCLUDING ALL)', tabela_erro, tabela);
 			-- execute format('delete from %s', tabela_erro);
-			execute format('insert into %s select * from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and st_area(geometria) < %s and ST_Intersects(geometria, %L) on conflict (identificador) do nothing', tabela_erro, tabela, cvalue, sect);
+			execute format('insert into %s select * from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and st_area(geometria) < %s and ST_Intersects(geometria, %4$L) and validation.owned_by(geometria, %4$L) on conflict (identificador) do nothing', tabela_erro, tabela, cvalue, sect);
 		end if;
 	end loop;
 	select (count_all - count_bad) into count_good;
@@ -1048,9 +1072,13 @@ begin
 		-- raise notice '%', tbl;
 	CREATE TABLE IF NOT exists errors.ponto_cotado_rg_4_1 (like {schema}.ponto_cotado INCLUDING ALL);
 
-	delete from errors.ponto_cotado_rg_4_1;
+	delete from errors.ponto_cotado_rg_4_1 pc
+	where ST_Intersects(pc.geometria, sect) and validation.owned_by(pc.geometria, sect);
 
-	select count(*) from {schema}.ponto_cotado pc, {schema}.area_trabalho adt where St_Contains(adt.geometria, pc.geometria) into count_all;
+	select count(*) from {schema}.ponto_cotado pc, {schema}.area_trabalho adt
+	where St_Contains(adt.geometria, pc.geometria)
+		and ST_Intersects(pc.geometria, sect) and validation.owned_by(pc.geometria, sect)
+	into count_all;
 
 	WITH dumped_points AS (
 		select
@@ -1065,7 +1093,7 @@ begin
 			ORDER BY pc.geometria <-> ports.geometria
 			LIMIT 10
 		) AS closest_cdn
-		where ST_Intersects(pc.geometria, sect)
+		where ST_Intersects(pc.geometria, sect) and validation.owned_by(pc.geometria, sect)
 		),
 	z_distances AS (
 		select
@@ -1098,6 +1126,103 @@ begin
 end;
 $$ language plpgsql;
 
+create or replace function validation.tin_min_z_distance(geom geometry, k int default 10)
+returns double precision
+language plpgsql
+stable
+as $$
+declare
+	result double precision;
+begin
+	select min(abs(st_z($1) - st_z(dpv.geom)))
+	into result
+	from (
+		select geometria
+		from validation.curva_nivel_tin
+		order by $1 <-> geometria
+		limit greatest(coalesce($2, 10), 1)
+	) tin
+	cross join lateral st_dumppoints(tin.geometria) dpv;
+	return result;
+end;
+$$;
+
+-- rg_4_1_2: linha_de_quebra vertices vs altimetry TIN
+create or replace function validation.rg4_1_2_validation (ndd integer, sect geometry, _args json) returns table (total int, good int, bad int) as $$
+declare
+	count_all integer := 0;
+	count_good integer := 0;
+	count_bad integer := 0;
+	valor_equi integer;
+begin
+	if ndd=1 then
+		select coalesce(_args->>'re3_2_ndd1', '2')::int into valor_equi;
+	else
+		select coalesce(_args->>'re3_2_ndd2', '5')::int into valor_equi;
+	end if;
+
+	create schema if not exists errors;
+
+	if sect is null then
+		delete from errors.erros_3d where rule_code = 'rg_4_1_2';
+	else
+		delete from errors.erros_3d e
+		where e.rule_code = 'rg_4_1_2'
+			and exists (
+				select 1 from {schema}.linha_de_quebra lq
+				where lq.identificador = e.identificador
+					and st_intersects(lq.geometria, sect) and validation.owned_by(lq.geometria, sect));
+	end if;
+
+	with verts as (
+		select
+			lq.identificador,
+			(dp).path[1] as indice,
+			(dp).geom as geometria
+		from {schema}.linha_de_quebra lq
+		join {schema}.area_trabalho adt on st_intersects(adt.geometria, lq.geometria)
+		cross join lateral st_dumppoints(lq.geometria) dp
+		where (sect is null or st_intersects(lq.geometria, sect)) and validation.owned_by(lq.geometria, sect)
+	),
+	scored as (
+		select
+			identificador,
+			indice,
+			geometria,
+			validation.tin_min_z_distance(geometria, 10) as min_z_distance
+		from verts
+	),
+	bad_points as (
+		insert into errors.erros_3d (identificador, entidade, indice, motivo, rule_code, geometria)
+		select
+			identificador,
+			'linha_de_quebra',
+			indice,
+			'discrepância em relação ao TIN: |ΔZ|=' || round(min_z_distance::numeric, 2) || ' m (limite ' || valor_equi || ' m)',
+			'rg_4_1_2',
+			geometria
+		from scored
+		where min_z_distance > valor_equi
+		on conflict (identificador, entidade, motivo, geometria) do nothing
+		returning 1
+	)
+	select
+		(select count(*)::int from verts),
+		(select count(*)::int from bad_points)
+	into count_all, count_bad;
+
+	count_good := count_all - count_bad;
+
+	return query select count_all as total, count_good as good, count_bad as bad;
+end;
+$$ language plpgsql;
+
+create or replace function validation.rg4_1_2_validation (ndd integer, _args json) returns table (total int, good int, bad int) as $$
+begin
+	return query select * from validation.rg4_1_2_validation(ndd, null::geometry, _args);
+end;
+$$ language plpgsql;
+
 create or replace function validation.re3_1_1_validation (ndd integer, sect geometry, _args json) returns table (total int, good int, bad int) as $$
 declare
 	count_all integer := 0;
@@ -1108,19 +1233,21 @@ begin
 		delete from errors.erros_3d where rule_code = 're3_1_1';
 	end if;
 
-	select count(*) * 2 from {schema}.curva_de_nivel into count_all;
+	select count(*) * 2 from {schema}.curva_de_nivel
+	where (sect is null or ST_Intersects(geometria, sect)) and validation.owned_by(geometria, sect)
+	into count_all;
 
 	WITH bad_points AS (
 		insert into errors.erros_3d (identificador, entidade, indice, motivo, rule_code, geometria)
 		select cdn.identificador, 'curva_de_nivel', 0, 'Descontinuidade fora da linha da área de trabalho', 're3_1_1', ST_StartPoint(cdn.geometria) as geometria
 		from {schema}.curva_de_nivel cdn, validation.area_trabalho_multi adt
 		where not ST_IsClosed(cdn.geometria) and not ST_Covers(ST_Boundary(adt.geometria), ST_StartPoint(cdn.geometria))
-			and (sect is null or ST_Intersects(cdn.geometria, sect))
+			and (sect is null or ST_Intersects(cdn.geometria, sect)) and validation.owned_by(cdn.geometria, sect)
 		union
 		select cdn.identificador, 'curva_de_nivel', -1, 'Descontinuidade fora da linha da área de trabalho', 're3_1_1', ST_EndPoint(cdn.geometria) as geometria
 		from {schema}.curva_de_nivel cdn, validation.area_trabalho_multi adt
 		where not ST_IsClosed(cdn.geometria) and not ST_Covers(ST_Boundary(adt.geometria), ST_EndPoint(cdn.geometria))
-			and (sect is null or ST_Intersects(cdn.geometria, sect))
+			and (sect is null or ST_Intersects(cdn.geometria, sect)) and validation.owned_by(cdn.geometria, sect)
 		ON CONFLICT (identificador, entidade, motivo, geometria) DO NOTHING
 		RETURNING 1
 	)
@@ -1149,13 +1276,15 @@ begin
 		delete from errors.erros_3d where rule_code = 're3_1_2';
 	end if;
 
-	select coalesce(sum(ST_NPoints(geometria)), 0) from {schema}.curva_de_nivel into count_all;
+	select coalesce(sum(ST_NPoints(geometria)), 0) from {schema}.curva_de_nivel
+	where (sect is null or ST_Intersects(geometria, sect)) and validation.owned_by(geometria, sect)
+	into count_all;
 
 	with
 	bad as (
 		select * from {schema}.curva_de_nivel
 		where ST_ZMax(geometria) != ST_ZMin(geometria)
-			and (sect is null or ST_Intersects(geometria, sect))
+			and (sect is null or ST_Intersects(geometria, sect)) and validation.owned_by(geometria, sect)
 	),
 	pontos as (select
 		identificador, ST_ZMax(geometria) as max, ST_ZMin(geometria) as min,
@@ -1230,13 +1359,15 @@ begin
 		delete from errors.erros_3d where rule_code = 're4_5_2';
 	end if;
 
-	select coalesce(sum(ST_NPoints(geometria)), 0) from {schema}.curso_de_agua_eixo into count_all;
+	select coalesce(sum(ST_NPoints(geometria)), 0) from {schema}.curso_de_agua_eixo
+	where (sect is null or ST_Intersects(geometria, sect)) and validation.owned_by(geometria, sect)
+	into count_all;
 
 	with
 		aux as (
 			select identificador, geometria, (ST_DumpPoints(geometria)).*
 			from {schema}.curso_de_agua_eixo
-			where sect is null or ST_Intersects(geometria, sect)
+			where (sect is null or ST_Intersects(geometria, sect)) and validation.owned_by(geometria, sect)
 			group by identificador, geometria
 		),
 		pontos as (select identificador, geometria, array_agg(ST_Z(geom)) as pontos_arr from aux group by identificador, geometria),
@@ -1278,7 +1409,7 @@ begin
 	with src as (
 		select a.*, ST_IsEmpty(ST_Buffer(ST_Force2D(a.geometria), -half)) as is_narrow
 		from {schema}.curso_de_agua_area a
-		where sect is null or ST_Intersects(a.geometria, sect)
+		where (sect is null or ST_Intersects(a.geometria, sect)) and validation.owned_by(a.geometria, sect)
 	),
 	ins as (
 		insert into errors.curso_de_agua_area_re4_4_1
@@ -1325,7 +1456,7 @@ begin
 	with in_scope as (
 		select e.identificador
 		from {schema}.curso_de_agua_eixo e
-		where sect is null or ST_Intersects(e.geometria, sect)
+		where (sect is null or ST_Intersects(e.geometria, sect)) and validation.owned_by(e.geometria, sect)
 	),
 	candidates as (
 		select e.*
@@ -1333,7 +1464,7 @@ begin
 		where e.largura is not null
 			and e.largura >= limiar
 			and e.ficticio = false
-			and (sect is null or ST_Intersects(e.geometria, sect))
+			and (sect is null or ST_Intersects(e.geometria, sect)) and validation.owned_by(e.geometria, sect)
 	),
 	classified as (
 		select c.*,
@@ -1562,7 +1693,7 @@ begin
 		on e.geometria is not null
 		and e.geometria && i.geom
 	where i.kind = 'lentica'
-		and (sect is null or ST_Intersects(l.g2d, sect))
+		and (sect is null or ST_Intersects(l.g2d, sect)) and validation.owned_by(l.g2d, sect)
 		and ST_Length(ST_Intersection(ST_Force2D(e.geometria), i.geom)) > 0.01
 	group by i.water_id;
 
@@ -1661,7 +1792,7 @@ begin
 	from {schema}.curso_de_agua_eixo e
 	where e.geometria is not null
 		and e.valor_posicao_vertical = '0'
-		and (sect is null or ST_Intersects(e.geometria, sect));
+		and (sect is null or ST_Intersects(e.geometria, sect)) and validation.owned_by(e.geometria, sect);
 
 	create index on _re4_7_eixos using gist (g2d);
 	create index on _re4_7_eixos (identificador);
@@ -1948,17 +2079,17 @@ begin
 	for tabela in select unnest(tabelas)
 	loop 
 		RAISE NOTICE '-------------------------- table % -------------------------------------------------', tabela;
-		execute format('select count(*) from {schema}.%I', tabela) INTO all_aux;
+		execute format('select count(*) from {schema}.%I where ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela, sect) INTO all_aux;
 		RAISE NOTICE 'All is % for table %', all_aux, tabela;
 		count_all := count_all + all_aux;
 	
 		execute format('select count(t.*) from {schema}.%I t, validation.area_trabalho_multi adt
-			where ST_Intersects(t.geometria, %L) and St_Contains(adt.geometria, t.geometria)', tabela, sect) INTO good_aux;
+			where ST_Intersects(t.geometria, %2$L) and validation.owned_by(t.geometria, %2$L) and St_Contains(adt.geometria, t.geometria)', tabela, sect) INTO good_aux;
 		RAISE NOTICE 'Good is % for table %', good_aux, tabela;
 		count_good := count_good + good_aux;
 	
 		execute format('select count(t.*) from {schema}.%I t, validation.area_trabalho_multi adt
-			where ST_Intersects(t.geometria, %L) and not St_Contains(adt.geometria, t.geometria)', tabela, sect) INTO bad_aux;
+			where ST_Intersects(t.geometria, %2$L) and validation.owned_by(t.geometria, %2$L) and not St_Contains(adt.geometria, t.geometria)', tabela, sect) INTO bad_aux;
 		RAISE NOTICE 'Bad is % for table %', bad_aux, tabela;
 		count_bad := count_bad + bad_aux;
 
@@ -1968,9 +2099,9 @@ begin
 			tabela_erro := 'errors.' || tabela || '_rg_5';
 			-- raise notice '%', tbl;
 			execute format('CREATE TABLE IF NOT exists %s (like {schema}.%I INCLUDING ALL)', tabela_erro, tabela);
-			execute format('delete from %s', tabela_erro);
+			execute format('delete from %1$s where ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela_erro, sect);
 			execute format('insert into %1$s select t.* from {schema}.%2$I t, validation.area_trabalho_multi adt
-				where ST_Intersects(t.geometria, %3$L) and not St_Contains(adt.geometria, t.geometria) on conflict ON constraint %4$s_pkey do nothing', tabela_erro, tabela, sect, tabela || '_rg_5');
+				where ST_Intersects(t.geometria, %3$L) and validation.owned_by(t.geometria, %3$L) and not St_Contains(adt.geometria, t.geometria) on conflict ON constraint %4$s_pkey do nothing', tabela_erro, tabela, sect, tabela || '_rg_5');
 		end if;
 	end loop;
 	return query select count_all as total, count_good as good, count_bad as bad;
@@ -2125,11 +2256,9 @@ begin
 	return query execute format('WITH p AS (
 		SELECT  {schema}.%1$I.identificador AS id, {schema}.st_startpoint(%1$I.geometria) AS geom
 			FROM {schema}.%1$I
-			where ST_Intersects(%1$I.geometria, %3$L)
 		UNION
 		SELECT  {schema}.%1$I.identificador, {schema}.st_endpoint(%1$I.geometria) AS geom
 			FROM {schema}.%1$I
-			where ST_Intersects(%1$I.geometria, %3$L)
 	), q AS (
 		SELECT  p.id, p.geom, trunc(ST_X(p.geom)/100)::text || '','' || trunc(ST_Y(p.geom)/100)::text AS quad
 			FROM p
@@ -2147,6 +2276,8 @@ begin
 						< (ST_X(p2.geom), ST_Y(p2.geom), COALESCE(ST_Z(p2.geom), 0))
 				)
 			 )
+			 -- the pair is reported once, by the section that owns the first endpoint; the other endpoint may lie in any section
+			 AND ST_Intersects(p1.geom, %3$L) AND validation.owned_by(p1.geom, %3$L)
 		);', entidade, limite, sect);
 end;
 $$ language plpgsql;
@@ -2216,7 +2347,7 @@ begin
 
 	foreach tabela in array entidades
 	loop
-		execute format('select count(*) from {schema}.%I', tabela) into all_aux;
+		execute format('select count(*) from {schema}.%I where ST_Intersects(geometria, %L) and validation.owned_by(geometria, %L)', tabela, sect, sect) into all_aux;
 		execute format(
 			'with bad_rows AS (
 				INSERT INTO %s (p1_id, p2_id, dist_p1_p2, geometria, entidade, motivo)
@@ -2318,10 +2449,10 @@ begin
 	tabelas := 'select f_table_name, f_geometry_column from geometry_columns where f_table_schema = ''{schema}'' and (type = ''LINESTRING'') and LEFT(f_table_name, 1) != ''_'' and LEFT(f_table_name, 3) != ''ls_'' and f_geometry_column = ''geometria''';
 	for tabela in execute tabelas
 	loop
-		execute format('select count(*) from {schema}.%I', tabela) INTO all_aux;
+		execute format('select count(*) from {schema}.%I where ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela, sect) INTO all_aux;
 		count_all := count_all + all_aux;
 
-		execute format('select count(*) from {schema}.%I where not st_issimple(geometria) and ST_Intersects(geometria, %L)', tabela, sect) INTO bad_aux;
+		execute format('select count(*) from {schema}.%I where not st_issimple(geometria) and ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela, sect) INTO bad_aux;
 		count_bad := count_bad + bad_aux;
 
 		if bad_aux > 0 then
@@ -2332,17 +2463,17 @@ begin
 			execute format('CREATE TABLE IF NOT exists %s (like {schema}.%I INCLUDING ALL)', tabela_erro, tabela);
 			execute format('ALTER TABLE %s ADD COLUMN IF NOT EXISTS motivo TEXT NULL', tabela_erro);
 
-			execute format('insert into %s select t.*, ''not simple'' from {schema}.%I t where not st_issimple(geometria) and ST_Intersects(geometria, %L) ON CONFLICT (identificador) DO NOTHING', tabela_erro, tabela, sect);
+			execute format('insert into %s select t.*, ''not simple'' from {schema}.%I t where not st_issimple(geometria) and ST_Intersects(geometria, %3$L) and validation.owned_by(geometria, %3$L) ON CONFLICT (identificador) DO NOTHING', tabela_erro, tabela, sect);
 		end if;
 	end loop;
 
 	tabelas := 'select f_table_name, f_geometry_column from geometry_columns where f_table_schema = ''{schema}'' and (type = ''POLYGON'' or type = ''MULTIPOLYGON'') and coord_dimension = 2 and LEFT(f_table_name, 1) != ''_'' and LEFT(f_table_name, 3) != ''ls_'' and f_geometry_column = ''geometria''';
 	for tabela in execute tabelas
 	loop
-		execute format('select count(*) from {schema}.%I', tabela) INTO all_aux;
+		execute format('select count(*) from {schema}.%I where ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela, sect) INTO all_aux;
 		count_all := count_all + all_aux;
 
-		execute format('select count(*) from {schema}.%I where not st_isvalid(geometria) and ST_Intersects(geometria, %L)', tabela, sect) INTO bad_aux;
+		execute format('select count(*) from {schema}.%I where not st_isvalid(geometria) and ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela, sect) INTO bad_aux;
 		count_bad := count_bad + bad_aux;
 
 		if bad_aux > 0 then
@@ -2353,7 +2484,7 @@ begin
 			execute format('CREATE TABLE IF NOT exists %s (like {schema}.%I INCLUDING ALL)', tabela_erro, tabela);
 			execute format('ALTER TABLE %s ADD COLUMN IF NOT EXISTS motivo TEXT NULL', tabela_erro);
 
-			execute format('insert into %s select t.*, st_isvalidreason(geometria) from {schema}.%I t where not st_isvalid(geometria) and ST_Intersects(geometria, %L) ON CONFLICT (identificador) DO NOTHING', tabela_erro, tabela, sect);
+			execute format('insert into %s select t.*, st_isvalidreason(geometria) from {schema}.%I t where not st_isvalid(geometria) and ST_Intersects(geometria, %3$L) and validation.owned_by(geometria, %3$L) ON CONFLICT (identificador) DO NOTHING', tabela_erro, tabela, sect);
 		end if;
 	end loop;
 
@@ -2750,7 +2881,7 @@ begin
 	CREATE SCHEMA IF NOT EXISTS errors;
 
 	-- valid geometries (is_valid && is_simple)
-	rec_aux := (select validation.valid_simple());
+	rec_aux := (select validation.valid_simple(sect));
 	count_all := count_all + rec_aux.total;
 	count_bad := count_bad + rec_aux.bad;
 
@@ -2758,13 +2889,13 @@ begin
 
 	for tabela in execute tabelas
 	loop 
-		execute format('select count(*) from {schema}.%I', tabela) INTO all_aux;
+		execute format('select count(*) from {schema}.%I where ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela, sect) INTO all_aux;
 		count_all := count_all + all_aux;
 
 		execute format(
 			'select count(*) from {schema}.%1$I t, validation.area_trabalho_multi adt
 			where st_3dlength(t.geometria) < %2$s
-			and ST_Intersects(t.geometria, %3$L)
+			and ST_Intersects(t.geometria, %3$L) and validation.owned_by(t.geometria, %3$L)
 			and not ST_Intersects(t.geometria, ST_Boundary(adt.geometria))', tabela, cvalue, sect) INTO bad_aux;
 		count_bad := count_bad + bad_aux;
 
@@ -2775,7 +2906,7 @@ begin
 			execute format(
 				'insert into %1$s select t.*, ''min length'' from {schema}.%2$I t, validation.area_trabalho_multi adt
 				where st_3dlength(t.geometria) < %3$s
-				and ST_Intersects(t.geometria, %4$L)
+				and ST_Intersects(t.geometria, %4$L) and validation.owned_by(t.geometria, %4$L)
 				and not ST_Intersects(t.geometria, ST_Boundary(adt.geometria))
 				on conflict (identificador) do nothing', tabela_erro, tabela, cvalue, sect);
 		end if;
@@ -2784,6 +2915,646 @@ begin
 	select (count_all - count_bad) into count_good;
 
 	return query select count_all as total, count_good as good, count_bad as bad;
+end;
+$$ language plpgsql;
+
+
+create or replace function validation.pq2_4_2_validation (ndd integer, sect geometry, _args json) returns table (total int, good int, bad int) as $$
+declare
+	count_all integer := 0;
+	count_good integer := 0;
+	count_bad integer := 0;
+	count_all_nh integer := 0;
+	count_bad_nh integer := 0;
+	count_all_nf integer := 0;
+	count_bad_nf integer := 0;
+	count_all_nr integer := 0;
+	count_bad_nr integer := 0;
+	eps_at constant double precision := 0.1;
+begin
+	CALL validation.cap_temp_io_concurrency();
+
+	CREATE SCHEMA IF NOT EXISTS errors;
+	CREATE TABLE IF NOT EXISTS errors.no_hidrografico_pq2_4_2 (like {schema}.no_hidrografico INCLUDING ALL);
+	ALTER TABLE errors.no_hidrografico_pq2_4_2 ADD COLUMN IF NOT EXISTS motivo text;
+	CREATE TABLE IF NOT EXISTS errors.no_trans_ferrov_pq2_4_2 (like {schema}.no_trans_ferrov INCLUDING ALL);
+	ALTER TABLE errors.no_trans_ferrov_pq2_4_2 ADD COLUMN IF NOT EXISTS motivo text;
+	CREATE TABLE IF NOT EXISTS errors.no_trans_rodov_pq2_4_2 (like {schema}.no_trans_rodov INCLUDING ALL);
+	ALTER TABLE errors.no_trans_rodov_pq2_4_2 ADD COLUMN IF NOT EXISTS motivo text;
+
+	if sect is null then
+		delete from errors.no_hidrografico_pq2_4_2;
+		delete from errors.no_trans_ferrov_pq2_4_2;
+		delete from errors.no_trans_rodov_pq2_4_2;
+	end if;
+
+	CALL validation.create_curso_de_agua_eixo_extremos();
+
+	drop table if exists _pq2_4_2_ids;
+	drop table if exists _pq2_4_2_nodes;
+	drop table if exists _pq2_4_2_fluxo;
+	drop table if exists _pq2_4_2_deg2;
+	drop table if exists _pq2_4_2_scoped_nh;
+	drop table if exists _pq2_4_2_bad;
+	drop table if exists _pq2_4_2_nf_extremos;
+	drop table if exists _pq2_4_2_nf_ids;
+	drop table if exists _pq2_4_2_nf_clu;
+	drop table if exists _pq2_4_2_nf_nodes;
+	drop table if exists _pq2_4_2_nf_deg2;
+	drop table if exists _pq2_4_2_scoped_nf;
+	drop table if exists _pq2_4_2_nf_raw;
+	drop table if exists _pq2_4_2_nf_grp;
+	drop table if exists _pq2_4_2_nf_bad;
+	drop table if exists _pq2_4_2_nr_extremos;
+	drop table if exists _pq2_4_2_nr_ids;
+	drop table if exists _pq2_4_2_nr_clu;
+	drop table if exists _pq2_4_2_nr_nodes;
+	drop table if exists _pq2_4_2_nr_deg2;
+	drop table if exists _pq2_4_2_scoped_nr;
+	drop table if exists _pq2_4_2_nr_raw;
+	drop table if exists _pq2_4_2_nr_grp;
+	drop table if exists _pq2_4_2_nr_bad;
+
+	-- =========================================================================
+	-- Hydrography (curso_de_agua_eixo / no_hidrografico)
+	-- =========================================================================
+	create temp table _pq2_4_2_ids (
+		identificador uuid primary key
+	) on commit drop;
+
+	insert into _pq2_4_2_ids
+	select identificador
+	from {schema}.curso_de_agua_eixo
+	where sect is null or ST_Intersects(geometria, sect);
+
+	if sect is not null then
+		insert into _pq2_4_2_ids
+		select distinct e.identificador
+		from validation.curso_de_agua_eixo_extremos e
+		where exists (
+			select 1
+			from validation.curso_de_agua_eixo_extremos seed
+			inner join _pq2_4_2_ids s on s.identificador = seed.identificador
+			where ST_X(e.geom) = ST_X(seed.geom)
+			  and ST_Y(e.geom) = ST_Y(seed.geom)
+		)
+		on conflict do nothing;
+	end if;
+
+	create temp table _pq2_4_2_nodes on commit drop as
+	select ST_X(e.geom) as x,
+	       ST_Y(e.geom) as y,
+	       count(distinct e.identificador) as degree,
+	       (array_agg(e.geom))[1] as geom,
+	       array_agg(distinct e.identificador) as ids
+	from validation.curso_de_agua_eixo_extremos e
+	inner join _pq2_4_2_ids w on w.identificador = e.identificador
+	group by ST_X(e.geom), ST_Y(e.geom);
+
+	create index on _pq2_4_2_nodes (x, y);
+
+	create temp table _pq2_4_2_fluxo on commit drop as
+	select case
+		when ST_Dimension(ST_Force2D(geometria)) = 2 then ST_Force2D(ST_Boundary(geometria))
+		else ST_Force2D(geometria)
+	end as geom
+	from {schema}.queda_de_agua
+	where geometria is not null
+	union all
+	select ST_Force2D(ST_Boundary(geometria))
+	from {schema}.zona_humida
+	where geometria is not null
+	union all
+	select case
+		when ST_Dimension(ST_Force2D(geometria)) = 2 then ST_Force2D(ST_Boundary(geometria))
+		else ST_Force2D(geometria)
+	end
+	from {schema}.barreira
+	where geometria is not null;
+
+	delete from _pq2_4_2_fluxo where geom is null;
+	create index on _pq2_4_2_fluxo using gist (geom);
+
+	create temp table _pq2_4_2_deg2 on commit drop as
+	select d.x,
+	       d.y,
+	       d.geom,
+	       not (
+	           a.nome is not distinct from b.nome and
+	           a.delimitacao_conhecida is not distinct from b.delimitacao_conhecida and
+	           a.ficticio is not distinct from b.ficticio and
+	           a.largura is not distinct from b.largura and
+	           a.id_hidrografico is not distinct from b.id_hidrografico and
+	           a.id_curso_de_agua_area is not distinct from b.id_curso_de_agua_area and
+	           a.ordem_hidrologica is not distinct from b.ordem_hidrologica and
+	           a.origem_natural is not distinct from b.origem_natural and
+	           a.valor_curso_de_agua is not distinct from b.valor_curso_de_agua and
+	           a.valor_persistencia_hidrologica is not distinct from b.valor_persistencia_hidrologica and
+	           a.valor_posicao_vertical is not distinct from b.valor_posicao_vertical
+	       ) as attr_break,
+	       exists (
+	           select 1 from _pq2_4_2_fluxo f
+	           where ST_DWithin(d.geom, f.geom, 0)
+	       ) as near_fluxo
+	from _pq2_4_2_nodes d
+	inner join {schema}.curso_de_agua_eixo a on a.identificador = d.ids[1]
+	inner join {schema}.curso_de_agua_eixo b on b.identificador = d.ids[2]
+	where d.degree = 2;
+
+	create index on _pq2_4_2_deg2 (x, y);
+
+	create temp table _pq2_4_2_scoped_nh on commit drop as
+	select n.identificador,
+	       n.valor_tipo_no_hidrografico,
+	       n.geometria,
+	       ST_X(ST_Force2D(n.geometria)) as x,
+	       ST_Y(ST_Force2D(n.geometria)) as y,
+	       count(*) over (partition by ST_X(ST_Force2D(n.geometria)), ST_Y(ST_Force2D(n.geometria))) as n_at_pt
+	from {schema}.no_hidrografico n
+	where (sect is null or ST_Intersects(n.geometria, sect)) and validation.owned_by(n.geometria, sect);
+
+	create index on _pq2_4_2_scoped_nh (x, y);
+
+	create temp table _pq2_4_2_bad (
+		identificador uuid,
+		motivo text
+	) on commit drop;
+
+	-- Check 1: Pseudo-nó at attribute alteration
+	insert into _pq2_4_2_bad (identificador, motivo)
+	select nh.identificador, 'classificacao errada ou no duplicado'
+	from _pq2_4_2_scoped_nh nh
+	inner join _pq2_4_2_deg2 d on d.x = nh.x and d.y = nh.y
+	where d.attr_break
+	  and not d.near_fluxo
+	  and not (nh.n_at_pt = 1 and nh.valor_tipo_no_hidrografico in ('4', '5', '6'));
+
+	-- Check 2: Início / Fim only at extremidade
+	insert into _pq2_4_2_bad (identificador, motivo)
+	select nh.identificador, 'inicio/fim fora da extremidade'
+	from _pq2_4_2_scoped_nh nh
+	inner join _pq2_4_2_nodes v on v.x = nh.x and v.y = nh.y
+	where nh.valor_tipo_no_hidrografico in ('1', '2')
+	  and v.degree <> 1;
+
+	-- Check 3: Limite do trabalho on AT boundary
+	insert into _pq2_4_2_bad (identificador, motivo)
+	select nh.identificador, 'limite do trabalho fora do limite da AT'
+	from _pq2_4_2_scoped_nh nh
+	where nh.valor_tipo_no_hidrografico = '8'
+	  and not exists (
+	      select 1
+	      from validation.area_trabalho_multi adt
+	      where ST_DWithin(ST_Boundary(adt.geometria), ST_Force2D(nh.geometria), eps_at)
+	  );
+
+	insert into errors.no_hidrografico_pq2_4_2
+	select n.*, b.motivo
+	from {schema}.no_hidrografico n
+	inner join (
+		select distinct on (identificador) identificador, motivo
+		from _pq2_4_2_bad
+		order by identificador, motivo
+	) b on b.identificador = n.identificador
+	on conflict (identificador) do nothing;
+
+	select count(*)::int from _pq2_4_2_scoped_nh into count_all_nh;
+	select count(distinct identificador)::int from _pq2_4_2_bad into count_bad_nh;
+
+	-- =========================================================================
+	-- Railway (seg_via_ferrea / no_trans_ferrov)
+	-- =========================================================================
+	create temp table _pq2_4_2_nf_extremos on commit drop as
+	select identificador,
+	       valor_posicao_vertical_transportes as zpos,
+	       ST_X(ST_Force2D(ST_StartPoint(geometria))) as x,
+	       ST_Y(ST_Force2D(ST_StartPoint(geometria))) as y,
+	       ST_Z(ST_StartPoint(geometria)) as z
+	from {schema}.seg_via_ferrea
+	where geometria is not null
+	union all
+	select identificador,
+	       valor_posicao_vertical_transportes,
+	       ST_X(ST_Force2D(ST_EndPoint(geometria))),
+	       ST_Y(ST_Force2D(ST_EndPoint(geometria))),
+	       ST_Z(ST_EndPoint(geometria))
+	from {schema}.seg_via_ferrea
+	where geometria is not null;
+
+	create index on _pq2_4_2_nf_extremos (identificador);
+	create index on _pq2_4_2_nf_extremos (x, y);
+
+	create temp table _pq2_4_2_nf_ids (
+		identificador uuid primary key
+	) on commit drop;
+
+	insert into _pq2_4_2_nf_ids
+	select identificador
+	from {schema}.seg_via_ferrea
+	where sect is null or ST_Intersects(geometria, sect);
+
+	if sect is not null then
+		insert into _pq2_4_2_nf_ids
+		select distinct e.identificador
+		from _pq2_4_2_nf_extremos e
+		where exists (
+			select 1
+			from _pq2_4_2_nf_extremos seed
+			inner join _pq2_4_2_nf_ids s on s.identificador = seed.identificador
+			where e.x = seed.x
+			  and e.y = seed.y
+		)
+		on conflict do nothing;
+	end if;
+
+	-- Cluster endpoints that share XY and whose Z differs by at most eps_at.
+	create temp table _pq2_4_2_nf_clu on commit drop as
+	with scoped as (
+		select e.*
+		from _pq2_4_2_nf_extremos e
+		inner join _pq2_4_2_nf_ids w on w.identificador = e.identificador
+	),
+	ordered as (
+		select s.*,
+		       row_number() over (partition by x, y order by z, identificador) as rn
+		from scoped s
+	),
+	marked as (
+		select o.*,
+		       case
+		         when rn = 1 then 1
+		         when z - lag(z) over (partition by x, y order by z, identificador) > eps_at then 1
+		         else 0
+		       end as new_grp
+		from ordered o
+	)
+	select identificador, zpos, x, y, z,
+	       sum(new_grp) over (partition by x, y order by z, identificador) as zgrp
+	from marked;
+
+	create index on _pq2_4_2_nf_clu (x, y);
+
+	create temp table _pq2_4_2_nf_nodes on commit drop as
+	select e.x,
+	       e.y,
+	       e.zgrp,
+	       avg(e.z) as z,
+	       count(*) as degree,
+	       array_agg(distinct e.identificador) as ids
+	from _pq2_4_2_nf_clu e
+	group by e.x, e.y, e.zgrp;
+
+	create index on _pq2_4_2_nf_nodes (x, y);
+
+	create temp table _pq2_4_2_nf_deg2 on commit drop as
+	select d.x,
+	       d.y,
+	       d.zgrp,
+	       not (
+	           a.eletrific is not distinct from b.eletrific and
+	           a.gestao is not distinct from b.gestao and
+	           a.velocidade_max is not distinct from b.velocidade_max and
+	           a.valor_categoria_bitola is not distinct from b.valor_categoria_bitola and
+	           a.valor_estado_linha_ferrea is not distinct from b.valor_estado_linha_ferrea and
+	           a.valor_posicao_vertical_transportes is not distinct from b.valor_posicao_vertical_transportes and
+	           a.valor_tipo_linha_ferrea is not distinct from b.valor_tipo_linha_ferrea and
+	           a.valor_tipo_troco_via_ferrea is not distinct from b.valor_tipo_troco_via_ferrea and
+	           a.valor_via_ferrea is not distinct from b.valor_via_ferrea and
+	           a.jurisdicao is not distinct from b.jurisdicao
+	       ) as attr_break
+	from _pq2_4_2_nf_nodes d
+	inner join {schema}.seg_via_ferrea a on a.identificador = d.ids[1]
+	inner join {schema}.seg_via_ferrea b on b.identificador = d.ids[2]
+	where d.degree = 2;
+
+	create index on _pq2_4_2_nf_deg2 (x, y, zgrp);
+
+	create temp table _pq2_4_2_nf_raw on commit drop as
+	select n.identificador,
+	       n.valor_tipo_no_trans_ferrov,
+	       n.geometria,
+	       ST_X(ST_Force2D(n.geometria)) as x,
+	       ST_Y(ST_Force2D(n.geometria)) as y,
+	       ST_Z(n.geometria) as z
+	from {schema}.no_trans_ferrov n
+	where (sect is null or ST_Intersects(n.geometria, sect)) and validation.owned_by(n.geometria, sect);
+
+	create index on _pq2_4_2_nf_raw (x, y);
+
+	-- Assign each node to the 3D junction group with the closest Z
+	create temp table _pq2_4_2_nf_grp on commit drop as
+	select distinct on (r.identificador)
+	       r.identificador,
+	       g.zgrp,
+	       g.degree
+	from _pq2_4_2_nf_raw r
+	inner join _pq2_4_2_nf_nodes g on g.x = r.x and g.y = r.y
+	order by r.identificador, abs(g.z - r.z);
+
+	create temp table _pq2_4_2_scoped_nf on commit drop as
+	select r.identificador,
+	       r.valor_tipo_no_trans_ferrov,
+	       r.geometria,
+	       r.x,
+	       r.y,
+	       g.zgrp,
+	       coalesce(g.degree, 0) as degree,
+	       count(*) over (partition by r.x, r.y, g.zgrp) as n_at_pt
+	from _pq2_4_2_nf_raw r
+	left join _pq2_4_2_nf_grp g on g.identificador = r.identificador;
+
+	create index on _pq2_4_2_scoped_nf (x, y);
+
+	create temp table _pq2_4_2_nf_bad (
+		identificador uuid,
+		motivo text
+	) on commit drop;
+
+	-- Check 1: Pseudo-nó at attribute alteration (except Paragem '5')
+	insert into _pq2_4_2_nf_bad (identificador, motivo)
+	select nf.identificador, 'classificacao errada ou no duplicado'
+	from _pq2_4_2_scoped_nf nf
+	inner join _pq2_4_2_nf_deg2 d on d.x = nf.x and d.y = nf.y and d.zgrp = nf.zgrp
+	where d.attr_break
+	  and not (nf.n_at_pt = 1 and nf.valor_tipo_no_trans_ferrov in ('2', '3', '5'));
+
+	-- Check 2: Fim da via ferroviária ('4') only at extremidade
+	insert into _pq2_4_2_nf_bad (identificador, motivo)
+	select nf.identificador, 'fim da via fora da extremidade'
+	from _pq2_4_2_scoped_nf nf
+	where nf.valor_tipo_no_trans_ferrov = '4'
+	  and nf.zgrp is not null
+	  and nf.degree <> 1;
+
+	-- Check 3: Limite do trabalho ('7') only on AT boundary
+	insert into _pq2_4_2_nf_bad (identificador, motivo)
+	select nf.identificador, 'limite do trabalho fora do limite da AT'
+	from _pq2_4_2_scoped_nf nf
+	where nf.valor_tipo_no_trans_ferrov = '7'
+	  and not exists (
+	      select 1
+	      from validation.area_trabalho_multi adt
+	      where ST_DWithin(ST_Boundary(adt.geometria), ST_Force2D(nf.geometria), eps_at)
+	  );
+
+	-- Check 4: Passagem de nível ('2') on Funcional ('5') railway requires coincident road Passagem de nível ('2')
+	insert into _pq2_4_2_nf_bad (identificador, motivo)
+	select nf.identificador, 'passagem de nivel sem no rodoviario coincidente'
+	from _pq2_4_2_scoped_nf nf
+	where nf.valor_tipo_no_trans_ferrov = '2'
+	  and exists (
+	      select 1
+	      from {schema}.seg_via_ferrea svf
+	      where svf.valor_estado_linha_ferrea = '5'
+	        and svf.geometria && nf.geometria
+	        and ST_Intersects(ST_Force2D(svf.geometria), ST_Force2D(nf.geometria))
+	  )
+	  and not exists (
+	      select 1
+	      from {schema}.no_trans_rodov nr
+	      where nr.valor_tipo_no_trans_rodov = '2'
+	        and nr.geometria && nf.geometria
+	        and ST_X(ST_Force2D(nr.geometria)) = nf.x
+	        and ST_Y(ST_Force2D(nr.geometria)) = nf.y
+	  );
+
+	insert into errors.no_trans_ferrov_pq2_4_2
+	select n.*, b.motivo
+	from {schema}.no_trans_ferrov n
+	inner join (
+		select distinct on (identificador) identificador, motivo
+		from _pq2_4_2_nf_bad
+		order by identificador, motivo
+	) b on b.identificador = n.identificador
+	on conflict (identificador) do nothing;
+
+	select count(*)::int from _pq2_4_2_scoped_nf into count_all_nf;
+	select count(distinct identificador)::int from _pq2_4_2_nf_bad into count_bad_nf;
+
+	-- =========================================================================
+	-- Road (seg_via_rodov / no_trans_rodov)
+	-- =========================================================================
+	create temp table _pq2_4_2_nr_extremos on commit drop as
+	select identificador,
+	       valor_posicao_vertical_transportes as zpos,
+	       ST_X(ST_Force2D(ST_StartPoint(geometria))) as x,
+	       ST_Y(ST_Force2D(ST_StartPoint(geometria))) as y,
+	       ST_Z(ST_StartPoint(geometria)) as z
+	from {schema}.seg_via_rodov
+	where geometria is not null
+	union all
+	select identificador,
+	       valor_posicao_vertical_transportes,
+	       ST_X(ST_Force2D(ST_EndPoint(geometria))),
+	       ST_Y(ST_Force2D(ST_EndPoint(geometria))),
+	       ST_Z(ST_EndPoint(geometria))
+	from {schema}.seg_via_rodov
+	where geometria is not null;
+
+	create index on _pq2_4_2_nr_extremos (identificador);
+	create index on _pq2_4_2_nr_extremos (x, y);
+
+	create temp table _pq2_4_2_nr_ids (
+		identificador uuid primary key
+	) on commit drop;
+
+	insert into _pq2_4_2_nr_ids
+	select identificador
+	from {schema}.seg_via_rodov
+	where sect is null or ST_Intersects(geometria, sect);
+
+	if sect is not null then
+		insert into _pq2_4_2_nr_ids
+		select distinct e.identificador
+		from _pq2_4_2_nr_extremos e
+		where exists (
+			select 1
+			from _pq2_4_2_nr_extremos seed
+			inner join _pq2_4_2_nr_ids s on s.identificador = seed.identificador
+			where e.x = seed.x
+			  and e.y = seed.y
+		)
+		on conflict do nothing;
+	end if;
+
+	-- Cluster endpoints that share XY and whose Z differs by at most eps_at.
+	create temp table _pq2_4_2_nr_clu on commit drop as
+	with scoped as (
+		select e.*
+		from _pq2_4_2_nr_extremos e
+		inner join _pq2_4_2_nr_ids w on w.identificador = e.identificador
+	),
+	ordered as (
+		select s.*,
+		       row_number() over (partition by x, y order by z, identificador) as rn
+		from scoped s
+	),
+	marked as (
+		select o.*,
+		       case
+		         when rn = 1 then 1
+		         when z - lag(z) over (partition by x, y order by z, identificador) > eps_at then 1
+		         else 0
+		       end as new_grp
+		from ordered o
+	)
+	select identificador, zpos, x, y, z,
+	       sum(new_grp) over (partition by x, y order by z, identificador) as zgrp
+	from marked;
+
+	create index on _pq2_4_2_nr_clu (x, y);
+
+	create temp table _pq2_4_2_nr_nodes on commit drop as
+	select e.x,
+	       e.y,
+	       e.zgrp,
+	       avg(e.z) as z,
+	       count(*) as degree,
+	       array_agg(distinct e.identificador) as ids
+	from _pq2_4_2_nr_clu e
+	group by e.x, e.y, e.zgrp;
+
+	create index on _pq2_4_2_nr_nodes (x, y);
+
+	create temp table _pq2_4_2_nr_deg2 on commit drop as
+	select d.x,
+	       d.y,
+	       d.zgrp,
+	       not (
+	           a.gestao is not distinct from b.gestao and
+	           a.largura_via_rodov is not distinct from b.largura_via_rodov and
+	           a.multipla_faixa_rodagem is not distinct from b.multipla_faixa_rodagem and
+	           a.num_vias_transito is not distinct from b.num_vias_transito and
+	           a.pavimentado is not distinct from b.pavimentado and
+	           a.velocidade_max is not distinct from b.velocidade_max and
+	           a.jurisdicao is not distinct from b.jurisdicao and
+	           a.valor_caract_fisica_rodov is not distinct from b.valor_caract_fisica_rodov and
+	           a.valor_estado_via_rodov is not distinct from b.valor_estado_via_rodov and
+	           a.valor_posicao_vertical_transportes is not distinct from b.valor_posicao_vertical_transportes and
+	           a.valor_restricao_acesso is not distinct from b.valor_restricao_acesso and
+	           a.valor_sentido is not distinct from b.valor_sentido and
+	           a.valor_tipo_troco_rodoviario is not distinct from b.valor_tipo_troco_rodoviario
+	       ) as attr_break
+	from _pq2_4_2_nr_nodes d
+	inner join {schema}.seg_via_rodov a on a.identificador = d.ids[1]
+	inner join {schema}.seg_via_rodov b on b.identificador = d.ids[2]
+	where d.degree = 2;
+
+	create index on _pq2_4_2_nr_deg2 (x, y, zgrp);
+
+	create temp table _pq2_4_2_nr_raw on commit drop as
+	select n.identificador,
+	       n.valor_tipo_no_trans_rodov,
+	       n.geometria,
+	       ST_X(ST_Force2D(n.geometria)) as x,
+	       ST_Y(ST_Force2D(n.geometria)) as y,
+	       ST_Z(n.geometria) as z
+	from {schema}.no_trans_rodov n
+	where (sect is null or ST_Intersects(n.geometria, sect)) and validation.owned_by(n.geometria, sect);
+
+	create index on _pq2_4_2_nr_raw (x, y);
+
+	-- Assign each node to the 3D junction group with the closest Z
+	create temp table _pq2_4_2_nr_grp on commit drop as
+	select distinct on (r.identificador)
+	       r.identificador,
+	       g.zgrp,
+	       g.degree
+	from _pq2_4_2_nr_raw r
+	inner join _pq2_4_2_nr_nodes g on g.x = r.x and g.y = r.y
+	order by r.identificador, abs(g.z - r.z);
+
+	create temp table _pq2_4_2_scoped_nr on commit drop as
+	select r.identificador,
+	       r.valor_tipo_no_trans_rodov,
+	       r.geometria,
+	       r.x,
+	       r.y,
+	       g.zgrp,
+	       coalesce(g.degree, 0) as degree,
+	       count(*) over (partition by r.x, r.y, g.zgrp) as n_at_pt
+	from _pq2_4_2_nr_raw r
+	left join _pq2_4_2_nr_grp g on g.identificador = r.identificador;
+
+	create index on _pq2_4_2_scoped_nr (x, y);
+
+	create temp table _pq2_4_2_nr_bad (
+		identificador uuid,
+		motivo text
+	) on commit drop;
+
+	-- Check 1: Pseudo-nó at attribute alteration (except Infraestrutura '5')
+	insert into _pq2_4_2_nr_bad (identificador, motivo)
+	select nr.identificador, 'classificacao errada ou no duplicado'
+	from _pq2_4_2_scoped_nr nr
+	inner join _pq2_4_2_nr_deg2 d on d.x = nr.x and d.y = nr.y and d.zgrp = nr.zgrp
+	where d.attr_break
+	  and not (nr.n_at_pt = 1 and nr.valor_tipo_no_trans_rodov in ('2', '3', '5'));
+
+	-- Check 2: Fim da via rodoviária ('4') only at extremidade
+	insert into _pq2_4_2_nr_bad (identificador, motivo)
+	select nr.identificador, 'fim da via fora da extremidade'
+	from _pq2_4_2_scoped_nr nr
+	where nr.valor_tipo_no_trans_rodov = '4'
+	  and nr.zgrp is not null
+	  and nr.degree <> 1;
+
+	-- Check 3: Limite do trabalho ('7') only on AT boundary
+	insert into _pq2_4_2_nr_bad (identificador, motivo)
+	select nr.identificador, 'limite do trabalho fora do limite da AT'
+	from _pq2_4_2_scoped_nr nr
+	where nr.valor_tipo_no_trans_rodov = '7'
+	  and not exists (
+	      select 1
+	      from validation.area_trabalho_multi adt
+	      where ST_DWithin(ST_Boundary(adt.geometria), ST_Force2D(nr.geometria), eps_at)
+	  );
+
+	-- Check 4: Passagem de nível ('2') on Funcional ('5') railway requires coincident rail Passagem de nível ('2')
+	insert into _pq2_4_2_nr_bad (identificador, motivo)
+	select nr.identificador, 'passagem de nivel sem no ferroviario coincidente'
+	from _pq2_4_2_scoped_nr nr
+	where nr.valor_tipo_no_trans_rodov = '2'
+	  and exists (
+	      select 1
+	      from {schema}.seg_via_ferrea svf
+	      where svf.valor_estado_linha_ferrea = '5'
+	        and svf.geometria && nr.geometria
+	        and ST_Intersects(ST_Force2D(svf.geometria), ST_Force2D(nr.geometria))
+	  )
+	  and not exists (
+	      select 1
+	      from {schema}.no_trans_ferrov nf
+	      where nf.valor_tipo_no_trans_ferrov = '2'
+	        and nf.geometria && nr.geometria
+	        and ST_X(ST_Force2D(nf.geometria)) = nr.x
+	        and ST_Y(ST_Force2D(nf.geometria)) = nr.y
+	  );
+
+	insert into errors.no_trans_rodov_pq2_4_2
+	select n.*, b.motivo
+	from {schema}.no_trans_rodov n
+	inner join (
+		select distinct on (identificador) identificador, motivo
+		from _pq2_4_2_nr_bad
+		order by identificador, motivo
+	) b on b.identificador = n.identificador
+	on conflict (identificador) do nothing;
+
+	select count(*)::int from _pq2_4_2_scoped_nr into count_all_nr;
+	select count(distinct identificador)::int from _pq2_4_2_nr_bad into count_bad_nr;
+
+	count_all := count_all_nh + count_all_nf + count_all_nr;
+	count_bad := count_bad_nh + count_bad_nf + count_bad_nr;
+	count_good := count_all - count_bad;
+
+	return query select count_all as total, count_good as good, count_bad as bad;
+end;
+$$ language plpgsql;
+
+create or replace function validation.pq2_4_2_validation (ndd integer, _args json) returns table (total int, good int, bad int) as $$
+begin
+	return query select * from validation.pq2_4_2_validation(ndd, null::geometry, _args);
 end;
 $$ language plpgsql;
 
@@ -2823,9 +3594,9 @@ declare
 
 	tabela_erro text;
 begin
-	execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON''', tabela) into count_all;
-	execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and ST_Intersects(geometria, %L) and st_area(geometria) >= %s', tabela, sect, minv) into count_good;
-	execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and ST_Intersects(geometria, %L) and st_area(geometria) < %s', tabela, sect, minv) into count_bad;
+	execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela, sect) into count_all;
+	execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L) and st_area(geometria) >= %3$s', tabela, sect, minv) into count_good;
+	execute format('select count(*) from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L) and st_area(geometria) < %3$s', tabela, sect, minv) into count_bad;
 
 	if count_bad > 0 then
 		create schema if not exists errors;
@@ -2833,8 +3604,8 @@ begin
 		tabela_erro := 'errors.' || tabela || '_' || rg;
 		-- raise notice '%', tbl;
 		execute format('create table if not exists %s (like {schema}.%I INCLUDING ALL)', tabela_erro, tabela);
-		execute format('delete from %s', tabela_erro);
-		execute format('insert into %s select * from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and ST_Intersects(geometria, %L) and st_area(geometria) < %s', tabela_erro, tabela, sect, minv);
+		execute format('delete from %1$s where ST_Intersects(geometria, %2$L) and validation.owned_by(geometria, %2$L)', tabela_erro, sect);
+		execute format('insert into %s select * from {schema}.%I where geometrytype(geometria) = ''POLYGON'' and ST_Intersects(geometria, %3$L) and validation.owned_by(geometria, %3$L) and st_area(geometria) < %4$s', tabela_erro, tabela, sect, minv);
 	end if;
 
 	return query select count_all as total, count_good as good, count_bad as bad;
@@ -2866,7 +3637,7 @@ begin
 			where lig.equip_util_coletiva_id = aa.equip_util_coletiva_id
 			  and lig.valor_tipo_equipamento_coletivo_id = any(tipos)
 		  )
-		  and (sect is null or ST_Intersects(aa.geometria, sect))
+		  and (sect is null or ST_Intersects(aa.geometria, sect)) and validation.owned_by(aa.geometria, sect)
 	),
 	ins as (
 		insert into errors.areas_artificializadas_re7_8
@@ -2894,7 +3665,451 @@ begin
 end;
 $$ language plpgsql;
 
--- RG4.2: Z coherence of line endpoints vs XY-coincident nodes (option B).
+
+create or replace function validation.re7_9_validation (sect geometry, _args json) returns table (total int, good int, bad int) as $$
+declare
+	count_all integer := 0;
+	count_good integer := 0;
+	count_bad integer := 0;
+	eps_area constant double precision := 0.01;
+	eps_len constant double precision := 0.1;
+	has_margem boolean := false;
+	has_terreno_marginal boolean := false;
+begin
+	CALL validation.cap_temp_io_concurrency();
+
+	CREATE SCHEMA IF NOT EXISTS errors;
+	CREATE TABLE IF NOT EXISTS errors.areas_artificializadas_re7_9 (LIKE {schema}.areas_artificializadas INCLUDING ALL);
+	ALTER TABLE errors.areas_artificializadas_re7_9 ADD COLUMN IF NOT EXISTS motivo text;
+	ALTER TABLE errors.areas_artificializadas_re7_9 DROP CONSTRAINT IF EXISTS areas_artificializadas_pkey;
+	ALTER TABLE errors.areas_artificializadas_re7_9 DROP CONSTRAINT IF EXISTS areas_artificializadas_re7_9_pkey;
+
+	CREATE TABLE IF NOT EXISTS errors.seg_via_rodov_re7_9 (LIKE {schema}.seg_via_rodov INCLUDING ALL);
+
+	if sect is null then
+		delete from errors.areas_artificializadas_re7_9;
+		delete from errors.seg_via_rodov_re7_9;
+	end if;
+
+	ALTER TABLE errors.areas_artificializadas_re7_9
+		ADD CONSTRAINT areas_artificializadas_re7_9_pkey PRIMARY KEY (identificador, motivo);
+
+	select exists (
+		select 1 from information_schema.tables
+		where table_schema = '{schema}' and table_name = 'margem'
+	) into has_margem;
+
+	select exists (
+		select 1 from information_schema.tables
+		where table_schema = '{schema}' and table_name = 'terreno_marginal'
+	) into has_terreno_marginal;
+
+	drop table if exists _re7_9_aa;
+	create temp table _re7_9_aa on commit drop as
+	select aa.identificador,
+		ST_Force2D(aa.geometria) as g2d,
+		aa.equip_util_coletiva_id,
+		aa.inst_producao_id,
+		aa.inst_gestao_ambiental_id
+	from {schema}.areas_artificializadas aa
+	where aa.geometria is not null
+		and geometrytype(aa.geometria) in ('POLYGON', 'MULTIPOLYGON')
+		and (sect is null or ST_Intersects(aa.geometria, sect)) and validation.owned_by(aa.geometria, sect);
+
+	create index on _re7_9_aa using gist (g2d);
+
+	drop table if exists _re7_9_fail_aa;
+	create temp table _re7_9_fail_aa (
+		aa_id uuid not null,
+		motivo text not null,
+		primary key (aa_id, motivo)
+	) on commit drop;
+
+	-- Coincidência total com equipamentos edifício (uma linha por AA)
+	insert into _re7_9_fail_aa (aa_id, motivo)
+	select distinct a.identificador, 'coincidente_outro_tema'
+	from _re7_9_aa a
+	where (
+		a.equip_util_coletiva_id is not null
+		and exists (
+			select 1
+			from {schema}.lig_equip_util_coletiva_edificio lig
+			join {schema}.edificio e on e.identificador = lig.edificio_id
+			where lig.equip_util_coletiva_id = a.equip_util_coletiva_id
+				and e.geometria is not null
+				and ST_Equals(a.g2d, ST_Force2D(e.geometria))
+		)
+	) or (
+		a.inst_producao_id is not null
+		and exists (
+			select 1 from {schema}.edificio e
+			where e.inst_producao_id = a.inst_producao_id
+				and e.geometria is not null
+				and ST_Equals(a.g2d, ST_Force2D(e.geometria))
+		)
+	) or (
+		a.inst_gestao_ambiental_id is not null
+		and exists (
+			select 1 from {schema}.edificio e
+			where e.inst_gestao_ambiental_id = a.inst_gestao_ambiental_id
+				and e.geometria is not null
+				and ST_Equals(a.g2d, ST_Force2D(e.geometria))
+		)
+	)
+	on conflict do nothing;
+
+	-- Sobreposição entre áreas artificializadas (uma linha por AA envolvida)
+	insert into _re7_9_fail_aa (aa_id, motivo)
+	select a1.identificador, 'sobreposicao'
+	from _re7_9_aa a1
+	where exists (
+		select 1
+		from {schema}.areas_artificializadas a2
+		where a2.identificador <> a1.identificador
+			and a2.geometria is not null
+			and geometrytype(a2.geometria) in ('POLYGON', 'MULTIPOLYGON')
+			and a2.geometria && a1.g2d
+			and ST_Area(ST_Intersection(a1.g2d, ST_Force2D(a2.geometria))) > eps_area
+	)
+	on conflict do nothing;
+
+	-- Interseção de área com polígonos de hidrografia (tabelas conforme versão do modelo)
+	drop table if exists _re7_9_hydro;
+	create temp table _re7_9_hydro (
+		entidade text not null,
+		identificador uuid not null,
+		g2d geometry not null
+	) on commit drop;
+
+	insert into _re7_9_hydro (entidade, identificador, g2d)
+	select 'agua_lentica', h.identificador, ST_Force2D(h.geometria)
+	from {schema}.agua_lentica h
+	where h.geometria is not null;
+
+	insert into _re7_9_hydro (entidade, identificador, g2d)
+	select 'curso_de_agua_area', h.identificador, ST_Force2D(h.geometria)
+	from {schema}.curso_de_agua_area h
+	where h.geometria is not null;
+
+	if has_margem then
+		insert into _re7_9_hydro (entidade, identificador, g2d)
+		select 'margem', h.identificador, ST_Force2D(h.geometria)
+		from {schema}.margem h
+		where h.geometria is not null;
+	end if;
+
+	insert into _re7_9_hydro (entidade, identificador, g2d)
+	select 'zona_humida', h.identificador, ST_Force2D(h.geometria)
+	from {schema}.zona_humida h
+	where h.geometria is not null;
+
+	if has_terreno_marginal then
+		insert into _re7_9_hydro (entidade, identificador, g2d)
+		select 'terreno_marginal', h.identificador, ST_Force2D(h.geometria)
+		from {schema}.terreno_marginal h
+		where h.geometria is not null;
+	end if;
+
+	create index on _re7_9_hydro using gist (g2d);
+
+	insert into _re7_9_fail_aa (aa_id, motivo)
+	select distinct a.identificador, 'nao_recortada_hidro'
+	from _re7_9_aa a
+	join _re7_9_hydro h on a.g2d && h.g2d and ST_Intersects(a.g2d, h.g2d)
+	where ST_Area(ST_Intersection(a.g2d, h.g2d)) > eps_area
+	on conflict do nothing;
+
+	-- Recorte por vias rodoviárias
+	drop table if exists _re7_9_lim;
+	create temp table _re7_9_lim on commit drop as
+	select distinct l.identificador,
+		ST_Force2D(l.geometria) as g2d
+	from {schema}.via_rodov_limite l
+	join {schema}.lig_segviarodov_viarodovlimite lig on lig.via_rodov_limite_id = l.identificador
+	join {schema}.seg_via_rodov s on s.identificador = lig.seg_via_rodov_id
+	where l.geometria is not null
+		and s.valor_posicao_vertical_transportes = '0'
+		and s.valor_tipo_troco_rodoviario is distinct from '4'
+	union
+	select l.identificador,
+		ST_Force2D(l.geometria) as g2d
+	from {schema}.via_rodov_limite l
+	where l.geometria is not null
+		and not exists (
+			select 1
+			from {schema}.lig_segviarodov_viarodovlimite lig
+			where lig.via_rodov_limite_id = l.identificador
+		);
+
+	create index on _re7_9_lim using gist (g2d);
+
+	insert into _re7_9_fail_aa (aa_id, motivo)
+	select distinct a.identificador, 'nao_recortada_via'
+	from _re7_9_aa a
+	join _re7_9_lim l on a.g2d && l.g2d and ST_Intersects(a.g2d, l.g2d)
+	where ST_Length(ST_Intersection(l.g2d, a.g2d)) > eps_len
+		and (
+			ST_Length(ST_Intersection(l.g2d, a.g2d))
+			- coalesce(ST_Length(ST_Intersection(l.g2d, ST_Boundary(a.g2d))), 0)
+		) > eps_len
+	on conflict do nothing;
+
+	drop table if exists _re7_9_seg;
+	create temp table _re7_9_seg on commit drop as
+	select s.identificador,
+		s.valor_tipo_troco_rodoviario,
+		ST_Force2D(s.geometria) as g2d
+	from {schema}.seg_via_rodov s
+	where s.geometria is not null
+		and s.valor_posicao_vertical_transportes = '0';
+
+	create index on _re7_9_seg using gist (g2d);
+
+	-- Eixos no interior da AA
+	drop table if exists _re7_9_seg_interior;
+	create temp table _re7_9_seg_interior on commit drop as
+	select a.identificador as aa_id,
+		s.identificador as seg_id,
+		s.valor_tipo_troco_rodoviario
+	from _re7_9_aa a
+	join _re7_9_seg s on a.g2d && s.g2d and ST_Contains(a.g2d, s.g2d)
+	where ST_Length(s.g2d) > eps_len;
+
+	create index on _re7_9_seg_interior (aa_id);
+	create index on _re7_9_seg_interior (seg_id);
+
+	with ins_seg as (
+		insert into errors.seg_via_rodov_re7_9
+		select s.*
+		from {schema}.seg_via_rodov s
+		join _re7_9_seg_interior si on si.seg_id = s.identificador
+		where si.valor_tipo_troco_rodoviario is distinct from '4'
+		on conflict do nothing
+		returning 1
+	),
+	ins_aa as (
+		insert into errors.areas_artificializadas_re7_9
+		select aa.*, f.motivo
+		from {schema}.areas_artificializadas aa
+		join _re7_9_fail_aa f on f.aa_id = aa.identificador
+		on conflict do nothing
+		returning 1
+	)
+	select
+		(select count(*)::int from _re7_9_aa)
+		+ (select count(distinct seg_id)::int from _re7_9_seg_interior),
+		(select count(distinct aa_id)::int from _re7_9_fail_aa)
+		+ (select count(*)::int from ins_seg)
+	into count_all, count_bad
+	from (select count(*) from ins_aa) as _force_ins;
+
+	count_good := count_all - count_bad;
+
+	return query select count_all as total, count_good as good, count_bad as bad;
+end;
+$$ language plpgsql;
+
+create or replace function validation.re7_9_validation (_args json) returns table (total int, good int, bad int) as $$
+begin
+	return query select * from validation.re7_9_validation(null::geometry, _args);
+end;
+$$ language plpgsql;
+
+
+create or replace function validation.re7_10_validation (sect geometry, minv int) returns table (total int, good int, bad int) as $$
+declare
+	count_all integer := 0;
+	count_good integer := 0;
+	count_bad integer := 0;
+	eps_area constant double precision := 0.01;
+	has_margem boolean := false;
+	has_terreno_marginal boolean := false;
+begin
+	CALL validation.cap_temp_io_concurrency();
+
+	CREATE SCHEMA IF NOT EXISTS errors;
+	CREATE TABLE IF NOT EXISTS errors.area_agricola_florestal_mato_re7_10 (
+		LIKE {schema}.area_agricola_florestal_mato INCLUDING ALL
+	);
+	ALTER TABLE errors.area_agricola_florestal_mato_re7_10 ADD COLUMN IF NOT EXISTS motivo text;
+	ALTER TABLE errors.area_agricola_florestal_mato_re7_10
+		DROP CONSTRAINT IF EXISTS area_agricola_florestal_mato_pkey;
+	ALTER TABLE errors.area_agricola_florestal_mato_re7_10
+		DROP CONSTRAINT IF EXISTS area_agricola_florestal_mato_re7_10_pkey;
+
+	if sect is null then
+		delete from errors.area_agricola_florestal_mato_re7_10;
+	end if;
+
+	ALTER TABLE errors.area_agricola_florestal_mato_re7_10
+		ADD CONSTRAINT area_agricola_florestal_mato_re7_10_pkey PRIMARY KEY (identificador, motivo);
+
+	select exists (
+		select 1 from information_schema.tables
+		where table_schema = '{schema}' and table_name = 'margem'
+	) into has_margem;
+
+	select exists (
+		select 1 from information_schema.tables
+		where table_schema = '{schema}' and table_name = 'terreno_marginal'
+	) into has_terreno_marginal;
+
+	drop table if exists _re7_10_afm;
+	create temp table _re7_10_afm on commit drop as
+	select
+		afm.identificador,
+		afm.valor_areas_agricolas_florestais_matos as valor,
+		(d).path as part_path,
+		ST_Force2D((d).geom) as g2d
+	from {schema}.area_agricola_florestal_mato afm,
+		lateral ST_Dump(afm.geometria) as d
+	where afm.geometria is not null
+		and geometrytype((d).geom) in ('POLYGON', 'MULTIPOLYGON')
+		and (sect is null or ST_Intersects(afm.geometria, sect)) and validation.owned_by(afm.geometria, sect);
+
+	create index on _re7_10_afm (valor);
+	create index on _re7_10_afm using gist (g2d);
+
+	drop table if exists _re7_10_aa;
+	create temp table _re7_10_aa on commit drop as
+	select ST_Force2D(aa.geometria) as g2d
+	from {schema}.areas_artificializadas aa
+	where aa.geometria is not null
+		and geometrytype(aa.geometria) in ('POLYGON', 'MULTIPOLYGON');
+
+	create index on _re7_10_aa using gist (g2d);
+
+	drop table if exists _re7_10_hydro;
+	create temp table _re7_10_hydro (
+		g2d geometry not null
+	) on commit drop;
+
+	insert into _re7_10_hydro (g2d)
+	select ST_Force2D(h.geometria)
+	from {schema}.agua_lentica h
+	where h.geometria is not null;
+
+	insert into _re7_10_hydro (g2d)
+	select ST_Force2D(h.geometria)
+	from {schema}.curso_de_agua_area h
+	where h.geometria is not null;
+
+	if has_margem then
+		insert into _re7_10_hydro (g2d)
+		select ST_Force2D(h.geometria)
+		from {schema}.margem h
+		where h.geometria is not null;
+	end if;
+
+	insert into _re7_10_hydro (g2d)
+	select ST_Force2D(h.geometria)
+	from {schema}.zona_humida h
+	where h.geometria is not null;
+
+	if has_terreno_marginal then
+		insert into _re7_10_hydro (g2d)
+		select ST_Force2D(h.geometria)
+		from {schema}.terreno_marginal h
+		where h.geometria is not null;
+	end if;
+
+	create index on _re7_10_hydro using gist (g2d);
+
+	drop table if exists _re7_10_lim;
+	create temp table _re7_10_lim on commit drop as
+	select ST_Force2D(l.geometria) as g2d
+	from {schema}.via_rodov_limite l
+	where l.geometria is not null;
+
+	create index on _re7_10_lim using gist (g2d);
+
+	drop table if exists _re7_10_fail;
+	create temp table _re7_10_fail (
+		afm_id uuid not null,
+		motivo text not null,
+		primary key (afm_id, motivo)
+	) on commit drop;
+
+	-- Mesma classificação: toque ou sobreposição entre partes distintas (vários objetos ou MULTIPOLYGON)
+	insert into _re7_10_fail (afm_id, motivo)
+	select distinct ids.afm_id, 'nao_continua'
+	from (
+		select a1.identificador as afm_id
+		from _re7_10_afm a1
+		join _re7_10_afm a2
+			on a1.valor is not distinct from a2.valor
+			and a1.g2d && a2.g2d
+			and (a1.identificador, a1.part_path) is distinct from (a2.identificador, a2.part_path)
+			and (a1.identificador::text || a1.part_path::text)
+				< (a2.identificador::text || a2.part_path::text)
+		where ST_Touches(a1.g2d, a2.g2d)
+			or ST_Area(ST_Intersection(a1.g2d, a2.g2d)) > eps_area
+		union
+		select a2.identificador as afm_id
+		from _re7_10_afm a1
+		join _re7_10_afm a2
+			on a1.valor is not distinct from a2.valor
+			and a1.g2d && a2.g2d
+			and (a1.identificador, a1.part_path) is distinct from (a2.identificador, a2.part_path)
+			and (a1.identificador::text || a1.part_path::text)
+				< (a2.identificador::text || a2.part_path::text)
+		where ST_Touches(a1.g2d, a2.g2d)
+			or ST_Area(ST_Intersection(a1.g2d, a2.g2d)) > eps_area
+	) ids
+	on conflict do nothing;
+
+	-- Buracos interiores com área inferior ao mínimo RE7.1 sem justificação admissível
+	-- (ST_DumpRings devolve cada anel como POLYGON; path {0} exterior, {1..} interiores)
+	insert into _re7_10_fail (afm_id, motivo)
+	select distinct p.identificador, 'buraco_nao_admitido'
+	from _re7_10_afm p,
+		lateral ST_DumpRings(p.g2d) as dr
+	where (dr).path[1] > 0
+		and ST_Area((dr).geom) < minv
+		and not exists (
+			select 1 from _re7_10_aa x
+			where x.g2d && (dr).geom and ST_Intersects(x.g2d, (dr).geom)
+		)
+		and not exists (
+			select 1 from _re7_10_hydro h
+			where h.g2d && (dr).geom and ST_Intersects(h.g2d, (dr).geom)
+		)
+		and not exists (
+			select 1 from _re7_10_lim l
+			where l.g2d && (dr).geom and ST_Intersects(l.g2d, (dr).geom)
+		)
+	on conflict do nothing;
+
+	with ins_afm as (
+		insert into errors.area_agricola_florestal_mato_re7_10
+		select afm.*, f.motivo
+		from {schema}.area_agricola_florestal_mato afm
+		join _re7_10_fail f on f.afm_id = afm.identificador
+		on conflict do nothing
+		returning 1
+	)
+	select
+		(select count(distinct identificador)::int from _re7_10_afm),
+		(select count(distinct identificador)::int from _re7_10_afm a where not exists (
+			select 1 from _re7_10_fail f where f.afm_id = a.identificador
+		)),
+		(select count(distinct identificador)::int from _re7_10_afm a where exists (
+			select 1 from _re7_10_fail f where f.afm_id = a.identificador
+		))::int
+	into count_all, count_good, count_bad
+	from (select count(*) from ins_afm) as _force_ins;
+
+	return query select count_all as total, count_good as good, count_bad as bad;
+end;
+$$ language plpgsql;
+
+create or replace function validation.re7_10_validation (minv int) returns table (total int, good int, bad int) as $$
+begin
+	return query select * from validation.re7_10_validation(null::geometry, minv);
+end;
+$$ language plpgsql;
+
+-- RG4.2: Z coherence of line endpoints vs XY-coincident nodes.
 -- kind: hidro | rodov | ferrov. sect NULL = whole dataset; otherwise one section.
 create or replace function validation.rg4_2_validation (ndd integer, kind text, sect geometry, _args json) returns table (total int, good int, bad int) as $$
 declare
@@ -2945,7 +4160,7 @@ begin
 	if sect is null then
 		execute format('DELETE FROM %s', tbl_erro);
 	else
-		execute format('DELETE FROM %s WHERE ST_Intersects(geometria, $1)', tbl_erro) using sect;
+		execute format('DELETE FROM %s WHERE ST_Intersects(geometria, $1) AND validation.owned_by(geometria, $1)', tbl_erro) using sect;
 	end if;
 
 	execute format($q$
@@ -2959,7 +4174,7 @@ begin
 				('start', ST_StartPoint(e.geometria)),
 				('end',   ST_EndPoint(e.geometria))
 			) AS ep(extremo, geom)
-			WHERE ($2::geometry IS NULL OR ST_Intersects(ep.geom, $2))
+			WHERE ($2::geometry IS NULL OR ST_Intersects(ep.geom, $2)) AND validation.owned_by(ep.geom, $2)
 		),
 		ligacoes AS (
 			SELECT
@@ -3006,7 +4221,7 @@ begin
 				('start', ST_StartPoint(e.geometria)),
 				('end',   ST_EndPoint(e.geometria))
 			) AS ep(extremo, geom)
-			WHERE ($2::geometry IS NULL OR ST_Intersects(ep.geom, $2))
+			WHERE ($2::geometry IS NULL OR ST_Intersects(ep.geom, $2)) AND validation.owned_by(ep.geom, $2)
 		),
 		ligacoes AS (
 			SELECT abs(ST_Z(ep.geometria) - ST_Z(n.geometria)) AS delta_z
@@ -3121,7 +4336,12 @@ begin
 	CREATE SCHEMA IF NOT EXISTS errors;
 	CREATE TABLE IF NOT exists errors.intersecoes_3d_rg_4_3_2 (like validation.intersecoes_3d INCLUDING ALL);
 
-	delete from errors.intersecoes_3d_rg_4_3_2;
+	if sect is null then
+		delete from errors.intersecoes_3d_rg_4_3_2;
+	else
+		delete from errors.intersecoes_3d_rg_4_3_2
+		where ST_Intersects(geometria, sect) and validation.owned_by(geometria, sect);
+	end if;
 
 	CALL validation.create_curva_de_nivel_segmento(tolerancia, 256);
 
@@ -3140,8 +4360,9 @@ begin
 			ON ST_Intersects(cn.geom2d, ST_Force2D(ca.geometria))
 		AND ca.valor_posicao_vertical = '0'	AND ca.delimitacao_conhecida AND NOT ca.ficticio
 		CROSS JOIN LATERAL ST_Dump(ST_Intersection(cn.geom2d, ST_Force2D(ca.geometria))) AS pt
-		WHERE NOT ST_IsEmpty(pt.geom) 
-			and ST_Intersects(ca.geometria, sect)
+		WHERE NOT ST_IsEmpty(pt.geom)
+			and (sect is null or ST_Intersects(ST_StartPoint(pt.geom), sect))
+			and validation.owned_by(ST_StartPoint(pt.geom), sect)
 	),
 	bad_rows AS (
 			INSERT INTO errors.intersecoes_3d_rg_4_3_2 
@@ -3184,7 +4405,8 @@ begin
 	if sect is null then
 		delete from errors.intersecoes_3d_rg_4_3_3;
 	else
-		delete from errors.intersecoes_3d_rg_4_3_3 where ST_Intersects(geometria, sect);
+		delete from errors.intersecoes_3d_rg_4_3_3
+		where ST_Intersects(geometria, sect) and validation.owned_by(geometria, sect);
 	end if;
 
 	WITH linhas1 as (
@@ -3196,7 +4418,6 @@ begin
 		select identificador, geometria, valor_posicao_vertical, 'curso_de_agua_eixo' as tabela
 		from {schema}.curso_de_agua_eixo
 		where valor_posicao_vertical != '0' and delimitacao_conhecida and not ficticio
-			and (sect is null or ST_Intersects(geometria, sect))
 	),
 	allintersections as (
 		SELECT linhas1.tabela as tabela_1, linhas2.tabela as tabela_2,
@@ -3226,6 +4447,7 @@ begin
 				or (valor_posicao_vertical = '-1' and delta_z >= desvio_3D)
 			) as erro
 		from verificar
+		where (sect is null or ST_Intersects(geometria, sect)) and validation.owned_by(geometria, sect)
 	),
 	inserted as (
 		INSERT INTO errors.intersecoes_3d_rg_4_3_3 (
@@ -3318,7 +4540,7 @@ begin
 		JOIN {schema}.curso_de_agua_eixo b 
 			ON a.valor_posicao_vertical = b.valor_posicao_vertical
 			AND ST_Intersects(a.geometria, b.geometria)
-		WHERE ST_Intersects(a.geometria, sect) AND a.identificador != b.identificador
+		WHERE ST_Intersects(a.geometria, sect) AND validation.owned_by(a.geometria, sect) AND a.identificador != b.identificador
 		GROUP BY a.identificador
 	),
 	bad_rows AS (
@@ -3357,6 +4579,7 @@ begin
 	CALL validation.create_curso_de_agua_eixo_extremos();
 
 	drop table if exists _re4_8_2_ids;
+	drop table if exists _re4_8_2_owned;
 	drop table if exists _re4_8_2_nodes;
 	drop table if exists _re4_8_2_fluxo;
 	drop table if exists _re4_8_2_deg2;
@@ -3369,7 +4592,12 @@ begin
 	insert into _re4_8_2_ids
 	select identificador
 	from {schema}.curso_de_agua_eixo
-	where sect is null or ST_Intersects(geometria, sect);
+	where (sect is null or ST_Intersects(geometria, sect)) and validation.owned_by(geometria, sect);
+
+	-- Only owned eixos are counted and reported; neighbours are added below just to complete node degrees.
+	create temp table _re4_8_2_owned on commit drop as
+	select identificador from _re4_8_2_ids;
+	alter table _re4_8_2_owned add primary key (identificador);
 
 	if sect is not null then
 		insert into _re4_8_2_ids
@@ -3450,6 +4678,7 @@ begin
 		where e.identificador in (
 			select unnest(c.ids) from _re4_8_2_classified c where not c.justified
 		)
+			and e.identificador in (select identificador from _re4_8_2_owned)
 		on conflict do nothing;
 
 	select
@@ -3461,6 +4690,7 @@ begin
 		select u.identificador, bool_or(not c.justified) as is_bad
 		from _re4_8_2_classified c
 		cross join lateral unnest(c.ids) as u(identificador)
+		inner join _re4_8_2_owned o on o.identificador = u.identificador
 		group by u.identificador
 	) eixos;
 
@@ -3504,7 +4734,7 @@ begin
 			n.identificador,
 			CASE 
 				WHEN COUNT(*) OVER (PARTITION BY n.geometria) = 1 
-					AND n.valor_tipo_no_hidrografico = '3' 
+					AND n.valor_tipo_no_hidrografico IN ('3', '5', '6')
 				THEN 'good'
 				ELSE 'bad'
 			END AS classification
@@ -3559,12 +4789,13 @@ begin
 			n.identificador,
 			CASE 
 				WHEN COUNT(*) OVER (PARTITION BY n.geometria) = 1 
-					AND n.valor_tipo_no_hidrografico = '3' 
+					AND n.valor_tipo_no_hidrografico IN ('3', '5', '6')
 				THEN 'good'
 				ELSE 'bad'
 			END AS classification
 		FROM {schema}.no_hidrografico n
-		WHERE EXISTS (
+		WHERE ST_Intersects(n.geometria, sect) AND validation.owned_by(n.geometria, sect)
+		AND EXISTS (
 			SELECT 1 FROM intersection_counts ic 
 			WHERE ic.geom = n.geometria
 		)
@@ -3614,12 +4845,7 @@ begin
 	join {schema}.seg_via_ferrea cf2
 		on cf1.identificador < cf2.identificador
 		and cf1.valor_posicao_vertical_transportes = cf2.valor_posicao_vertical_transportes
-		and ST_Intersects(cf1.geometria, cf2.geometria)
-		and (
-			sect is null
-			or ST_Intersects(cf1.geometria, sect)
-			or ST_Intersects(cf2.geometria, sect)
-		);
+		and ST_Intersects(cf1.geometria, cf2.geometria);
 
 	create temp table _re5_2_2_endpoints on commit drop as
 	select ST_StartPoint(geometria) as geom
@@ -3652,6 +4878,19 @@ begin
 	select id1 as id from _re5_2_2_pairs
 	union
 	select id2 from _re5_2_2_pairs;
+
+	-- pairs are found against every segment; only segments owned by the section are counted and reported
+	delete from _re5_2_2_all_ids a
+	where not exists (
+		select 1 from {schema}.seg_via_ferrea e
+		where e.identificador = a.id
+			and (sect is null or ST_Intersects(e.geometria, sect)) and validation.owned_by(e.geometria, sect));
+	delete from _re5_2_2_bad_ids b
+	where not exists (select 1 from _re5_2_2_all_ids a where a.id = b.id)
+		and not exists (
+			select 1 from {schema}.seg_via_ferrea e
+			where e.identificador = b.id
+				and (sect is null or ST_Intersects(e.geometria, sect)) and validation.owned_by(e.geometria, sect));
 
 	insert into errors.seg_via_ferrea_re5_2_2
 	select e.*
@@ -3777,7 +5016,8 @@ begin
 				ON cf1.identificador < cf2.identificador
 				AND cf1.valor_posicao_vertical_transportes = cf2.valor_posicao_vertical_transportes
 				AND st_intersects(cf1.geometria, cf2.geometria)
-			WHERE ST_Intersects(cf1.geometria, sect)
+			WHERE (ST_Intersects(cf1.geometria, sect) AND validation.owned_by(cf1.geometria, sect))
+				OR (ST_Intersects(cf2.geometria, sect) AND validation.owned_by(cf2.geometria, sect))
 		),
 		classified AS (
 			SELECT 
@@ -3794,12 +5034,19 @@ begin
 				END AS status
 			FROM intersection_pairs
 		),
+		-- pairs are found against every segment; only segments owned by the section are counted and reported
+		owned AS (
+			SELECT identificador
+			FROM {schema}.seg_via_rodov
+			WHERE ST_Intersects(geometria, sect) AND validation.owned_by(geometria, sect)
+		),
 		bad_ids AS (
 			SELECT DISTINCT id FROM (
 				SELECT id1 AS id FROM classified WHERE status IN ('duplicate', 'crossing')
 				UNION
 				SELECT id2 FROM classified WHERE status IN ('duplicate', 'crossing')
 			) x
+			WHERE id IN (SELECT identificador FROM owned)
 		),
 		good_ids AS (
 			SELECT DISTINCT id FROM (
@@ -3808,6 +5055,7 @@ begin
 				SELECT id2 FROM classified WHERE status = 'valid'
 			) x
 			WHERE id NOT IN (SELECT id FROM bad_ids)
+				AND id IN (SELECT identificador FROM owned)
 		),
 		bad_rows AS (
 			INSERT INTO errors.seg_via_rodov_re_5_5_2
@@ -3817,7 +5065,8 @@ begin
 			RETURNING 1
 		)
 		SELECT
-			(SELECT COUNT(*) FROM (SELECT id1 FROM classified UNION SELECT id2 FROM classified) t) AS total,
+			(SELECT COUNT(*) FROM (SELECT id1 FROM classified UNION SELECT id2 FROM classified) t
+				WHERE id1 IN (SELECT identificador FROM owned)) AS total,
 			(SELECT COUNT(*) FROM good_ids) AS good,
 			(SELECT COUNT(*) FROM bad_ids) AS bad
 		INTO count_all, count_good, count_bad;
@@ -3844,21 +5093,19 @@ begin
 	with endpoints as (
 		select ST_Force2D(ST_StartPoint(geometria)) as pt
 		from {schema}.seg_via_ferrea
-		where sect is null or ST_Intersects(geometria, sect)
 		union all
 		select ST_Force2D(ST_EndPoint(geometria))
 		from {schema}.seg_via_ferrea
-		where sect is null or ST_Intersects(geometria, sect)
 	),
 	infras as (
 		select i.identificador,
 			ST_X(ST_Force2D(i.geometria)) as x,
 			ST_Y(ST_Force2D(i.geometria)) as y
 		from {schema}.infra_trans_ferrov i
-		where exists (
+		where (sect is null or ST_Intersects(i.geometria, sect)) and validation.owned_by(i.geometria, sect)
+			and exists (
 			select 1 from endpoints e
 			where ST_Intersects(e.pt, ST_Force2D(i.geometria))
-				and (sect is null or ST_Intersects(e.pt, sect))
 		)
 	),
 	counts as (
@@ -3913,21 +5160,19 @@ begin
 	with endpoints as (
 		select ST_Force2D(ST_StartPoint(geometria)) as pt
 		from {schema}.seg_via_rodov
-		where sect is null or ST_Intersects(geometria, sect)
 		union all
 		select ST_Force2D(ST_EndPoint(geometria))
 		from {schema}.seg_via_rodov
-		where sect is null or ST_Intersects(geometria, sect)
 	),
 	infras as (
 		select i.identificador,
 			ST_X(ST_Force2D(i.geometria)) as x,
 			ST_Y(ST_Force2D(i.geometria)) as y
 		from {schema}.infra_trans_rodov i
-		where exists (
+		where (sect is null or ST_Intersects(i.geometria, sect)) and validation.owned_by(i.geometria, sect)
+			and exists (
 			select 1 from endpoints e
 			where ST_Intersects(e.pt, ST_Force2D(i.geometria))
-				and (sect is null or ST_Intersects(e.pt, sect))
 		)
 	),
 	counts as (
@@ -4058,7 +5303,7 @@ begin
 	nos AS (
 		SELECT identificador, valor_tipo_no_trans_rodov, n_at_pt
 		FROM nos_all
-		WHERE ST_Intersects(geometria, sect)
+		WHERE ST_Intersects(geometria, sect) AND validation.owned_by(geometria, sect)
 	),
 	estat AS (
 		SELECT
@@ -4112,7 +5357,7 @@ begin
 	with src as (
 		select a.*, (ST_Area(a.geometria) < cvalue) as is_small
 		from {schema}.area_infra_trans_rodov a
-		where sect is null or ST_Intersects(a.geometria, sect)
+		where (sect is null or ST_Intersects(a.geometria, sect)) and validation.owned_by(a.geometria, sect)
 	),
 	ins as (
 		insert into errors.area_infra_trans_rodov_re5_5_8
@@ -4728,7 +5973,7 @@ begin
 	loop
 		if tabela = 'zona_humida' and spec = 2 then
 			scope_sql := $f$
-				($1::geometry is null or ST_Intersects(t.geometria, $1))
+				($1::geometry is null or ST_Intersects(t.geometria, $1)) and validation.owned_by(t.geometria, $1)
 				and exists (
 					select 1 from {schema}.curso_de_agua_eixo e
 					where ST_Crosses(e.geometria, t.geometria)
@@ -4768,7 +6013,7 @@ begin
 			end if;
 
 			scope_sql := format($f$
-				($1::geometry is null or ST_Intersects(t.geometria, $1))
+				($1::geometry is null or ST_Intersects(t.geometria, $1)) and validation.owned_by(t.geometria, $1)
 				and (%s)
 				and exists (
 					select 1 from {schema}.curso_de_agua_eixo e
@@ -4801,7 +6046,7 @@ begin
 		if bad_aux > 0 or to_regclass(tabela_erro) is not null then
 			create schema if not exists errors;
 			execute format('create table if not exists %s (like {schema}.%I including all)', tabela_erro, tabela);
-			execute format('delete from %s t where ($1::geometry is null or ST_Intersects(t.geometria, $1))', tabela_erro) using sect;
+			execute format('delete from %s t where ($1::geometry is null or ST_Intersects(t.geometria, $1)) and validation.owned_by(t.geometria, $1)', tabela_erro) using sect;
 			if bad_aux > 0 then
 				execute format('insert into %s select t.* from {schema}.%I t where %s and (%s)', tabela_erro, tabela, scope_sql, fail_sql) using sect;
 			end if;
@@ -4868,7 +6113,7 @@ begin
 			)
 		) as is_good
 	from {schema}.no_hidrografico nh
-	where (sect is null or ST_Intersects(nh.geometria, sect))
+	where (sect is null or ST_Intersects(nh.geometria, sect)) and validation.owned_by(nh.geometria, sect)
 		and nh.valor_tipo_no_hidrografico in ('5', '6')
 		and exists (
 			select 1 from {schema}.curso_de_agua_eixo e
@@ -4886,7 +6131,7 @@ begin
 		create schema if not exists errors;
 		create table if not exists errors.no_hidrografico_re4_10_2 (like {schema}.no_hidrografico including all);
 		delete from errors.no_hidrografico_re4_10_2 t
-		where (sect is null or ST_Intersects(t.geometria, sect));
+		where (sect is null or ST_Intersects(t.geometria, sect)) and validation.owned_by(t.geometria, sect);
 		insert into errors.no_hidrografico_re4_10_2
 		select nh.*
 		from {schema}.no_hidrografico nh

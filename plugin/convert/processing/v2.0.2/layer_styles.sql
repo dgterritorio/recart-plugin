@@ -8554,14 +8554,14 @@ INSERT INTO public.layer_styles ( f_table_catalog, f_table_schema, f_table_name,
    <rule filter=" &quot;valor_forma_edificio&quot;  =  ''Centro de saúde'' " symbol="21" scalemaxdenom="25000" label="Centro de saúde" scalemindenom="1" key="{3c02da09-f1aa-4467-9d22-ecac2273d7bb}"/>
    <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; = ''1.1''" symbol="22" scalemaxdenom="25000" label="Habitação - Residencial" scalemindenom="1" key="{42c57051-9371-4af7-99b7-b1e6f2bdd90e}"/>
    <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; =  ''1.2''" symbol="23" scalemaxdenom="25000" label="Habitação - Associado à residência" scalemindenom="1" key="{f1fd694c-0db4-4f55-851f-5cb5345e3a3d}"/>
-   <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; LIKE  ''2%'' and regexp_match(&quot;lbl_valor_utilizacao_atual_id&quot;, ''|'') = 0" symbol="24" scalemaxdenom="25000" label="Agricultura e pescas" scalemindenom="1" key="{0793584f-3114-4b80-b1c7-21c88a07d5d8}"/>
-   <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; LIKE  ''3%'' and regexp_match(&quot;lbl_valor_utilizacao_atual_id&quot;, ''|'') = 0" symbol="25" scalemaxdenom="25000" label="Indústria" scalemindenom="1" key="{7fe366af-b46c-4859-8a6e-39026a873333}"/>
-   <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; LIKE  ''4%'' and regexp_match(&quot;lbl_valor_utilizacao_atual_id&quot;, ''|'') = 0" symbol="26" scalemaxdenom="25000" label="Comércio" scalemindenom="1" key="{8906691f-1557-40f3-82c8-f345d983ca46}"/>
-   <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; LIKE  ''5%'' and regexp_match(&quot;lbl_valor_utilizacao_atual_id&quot;, ''|'') = 0" symbol="27" scalemaxdenom="25000" label="Alojamento e restauração" scalemindenom="1" key="{6145f633-2137-4f0f-bc86-a18bb9f2f1e5}"/>
-   <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; LIKE  ''6%'' and regexp_match(&quot;lbl_valor_utilizacao_atual_id&quot;, ''|'') = 0" symbol="28" scalemaxdenom="25000" label="Transportes" scalemindenom="1" key="{d86e7d42-5ffe-4c1b-b122-d38214df83a4}"/>
-   <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; LIKE  ''7%'' and regexp_match(&quot;lbl_valor_utilizacao_atual_id&quot;, ''|'') = 0" symbol="29" scalemaxdenom="25000" label="Serviços" scalemindenom="1" key="{be39e5b7-86a5-472d-8195-7fb5062f8bd3}"/>
-   <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; LIKE  ''8%'' and regexp_match(&quot;lbl_valor_utilizacao_atual_id&quot;, ''|'') = 0" symbol="30" scalemaxdenom="25000" label="Serviços coletivos, sociais e pessoais" scalemindenom="1" key="{78074e11-2ad3-4b2e-9b12-8841c651a02e}"/>
-   <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; LIKE  ''9%'' and regexp_match(&quot;lbl_valor_utilizacao_atual_id&quot;, ''|'') = 0" symbol="31" scalemaxdenom="25000" label="Organismos internacionais" scalemindenom="1" key="{a27a1795-6ae3-4ef9-ab9c-a62d975b42be}"/>
+   <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; LIKE  ''2%'' and regexp_match(&quot;lbl_valor_utilizacao_atual_id&quot;, ''\\|'') = 0" symbol="24" scalemaxdenom="25000" label="Agricultura e pescas" scalemindenom="1" key="{0793584f-3114-4b80-b1c7-21c88a07d5d8}"/>
+   <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; LIKE  ''3%'' and regexp_match(&quot;lbl_valor_utilizacao_atual_id&quot;, ''\\|'') = 0" symbol="25" scalemaxdenom="25000" label="Indústria" scalemindenom="1" key="{7fe366af-b46c-4859-8a6e-39026a873333}"/>
+   <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; LIKE  ''4%'' and regexp_match(&quot;lbl_valor_utilizacao_atual_id&quot;, ''\\|'') = 0" symbol="26" scalemaxdenom="25000" label="Comércio" scalemindenom="1" key="{8906691f-1557-40f3-82c8-f345d983ca46}"/>
+   <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; LIKE  ''5%'' and regexp_match(&quot;lbl_valor_utilizacao_atual_id&quot;, ''\\|'') = 0" symbol="27" scalemaxdenom="25000" label="Alojamento e restauração" scalemindenom="1" key="{6145f633-2137-4f0f-bc86-a18bb9f2f1e5}"/>
+   <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; LIKE  ''6%'' and regexp_match(&quot;lbl_valor_utilizacao_atual_id&quot;, ''\\|'') = 0" symbol="28" scalemaxdenom="25000" label="Transportes" scalemindenom="1" key="{d86e7d42-5ffe-4c1b-b122-d38214df83a4}"/>
+   <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; LIKE  ''7%'' and regexp_match(&quot;lbl_valor_utilizacao_atual_id&quot;, ''\\|'') = 0" symbol="29" scalemaxdenom="25000" label="Serviços" scalemindenom="1" key="{be39e5b7-86a5-472d-8195-7fb5062f8bd3}"/>
+   <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; LIKE  ''8%'' and regexp_match(&quot;lbl_valor_utilizacao_atual_id&quot;, ''\\|'') = 0" symbol="30" scalemaxdenom="25000" label="Serviços coletivos, sociais e pessoais" scalemindenom="1" key="{78074e11-2ad3-4b2e-9b12-8841c651a02e}"/>
+   <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; LIKE  ''9%'' and regexp_match(&quot;lbl_valor_utilizacao_atual_id&quot;, ''\\|'') = 0" symbol="31" scalemaxdenom="25000" label="Organismos internacionais" scalemindenom="1" key="{a27a1795-6ae3-4ef9-ab9c-a62d975b42be}"/>
    <rule filter="&quot;lbl_valor_utilizacao_atual_id&quot; IS NULL" symbol="32" scalemaxdenom="25000" label="Sem utilização" scalemindenom="1" key="{3e38210f-926b-4999-97a8-2b2089fb9a0e}"/>
    <rule filter="ELSE" symbol="33" scalemaxdenom="25000" label="Várias utilizações" scalemindenom="1" key="{66ebe358-5c51-43bc-89c4-d38d7bef7039}"/>
   </rules>
@@ -11545,7 +11545,7 @@ INSERT INTO public.layer_styles ( f_table_catalog, f_table_schema, f_table_name,
        <ogc:PropertyIsEqualTo>
         <ogc:Function name="regexp_match">
          <ogc:PropertyName>lbl_valor_utilizacao_atual_id</ogc:PropertyName>
-         <ogc:Literal>|</ogc:Literal>
+         <ogc:Literal>\|</ogc:Literal>
         </ogc:Function>
         <ogc:Literal>0</ogc:Literal>
        </ogc:PropertyIsEqualTo>
@@ -11580,7 +11580,7 @@ INSERT INTO public.layer_styles ( f_table_catalog, f_table_schema, f_table_name,
        <ogc:PropertyIsEqualTo>
         <ogc:Function name="regexp_match">
          <ogc:PropertyName>lbl_valor_utilizacao_atual_id</ogc:PropertyName>
-         <ogc:Literal>|</ogc:Literal>
+         <ogc:Literal>\|</ogc:Literal>
         </ogc:Function>
         <ogc:Literal>0</ogc:Literal>
        </ogc:PropertyIsEqualTo>
@@ -11615,7 +11615,7 @@ INSERT INTO public.layer_styles ( f_table_catalog, f_table_schema, f_table_name,
        <ogc:PropertyIsEqualTo>
         <ogc:Function name="regexp_match">
          <ogc:PropertyName>lbl_valor_utilizacao_atual_id</ogc:PropertyName>
-         <ogc:Literal>|</ogc:Literal>
+         <ogc:Literal>\|</ogc:Literal>
         </ogc:Function>
         <ogc:Literal>0</ogc:Literal>
        </ogc:PropertyIsEqualTo>
@@ -11650,7 +11650,7 @@ INSERT INTO public.layer_styles ( f_table_catalog, f_table_schema, f_table_name,
        <ogc:PropertyIsEqualTo>
         <ogc:Function name="regexp_match">
          <ogc:PropertyName>lbl_valor_utilizacao_atual_id</ogc:PropertyName>
-         <ogc:Literal>|</ogc:Literal>
+         <ogc:Literal>\|</ogc:Literal>
         </ogc:Function>
         <ogc:Literal>0</ogc:Literal>
        </ogc:PropertyIsEqualTo>
@@ -11685,7 +11685,7 @@ INSERT INTO public.layer_styles ( f_table_catalog, f_table_schema, f_table_name,
        <ogc:PropertyIsEqualTo>
         <ogc:Function name="regexp_match">
          <ogc:PropertyName>lbl_valor_utilizacao_atual_id</ogc:PropertyName>
-         <ogc:Literal>|</ogc:Literal>
+         <ogc:Literal>\|</ogc:Literal>
         </ogc:Function>
         <ogc:Literal>0</ogc:Literal>
        </ogc:PropertyIsEqualTo>
@@ -11720,7 +11720,7 @@ INSERT INTO public.layer_styles ( f_table_catalog, f_table_schema, f_table_name,
        <ogc:PropertyIsEqualTo>
         <ogc:Function name="regexp_match">
          <ogc:PropertyName>lbl_valor_utilizacao_atual_id</ogc:PropertyName>
-         <ogc:Literal>|</ogc:Literal>
+         <ogc:Literal>\|</ogc:Literal>
         </ogc:Function>
         <ogc:Literal>0</ogc:Literal>
        </ogc:PropertyIsEqualTo>
@@ -11755,7 +11755,7 @@ INSERT INTO public.layer_styles ( f_table_catalog, f_table_schema, f_table_name,
        <ogc:PropertyIsEqualTo>
         <ogc:Function name="regexp_match">
          <ogc:PropertyName>lbl_valor_utilizacao_atual_id</ogc:PropertyName>
-         <ogc:Literal>|</ogc:Literal>
+         <ogc:Literal>\|</ogc:Literal>
         </ogc:Function>
         <ogc:Literal>0</ogc:Literal>
        </ogc:PropertyIsEqualTo>
@@ -11790,7 +11790,7 @@ INSERT INTO public.layer_styles ( f_table_catalog, f_table_schema, f_table_name,
        <ogc:PropertyIsEqualTo>
         <ogc:Function name="regexp_match">
          <ogc:PropertyName>lbl_valor_utilizacao_atual_id</ogc:PropertyName>
-         <ogc:Literal>|</ogc:Literal>
+         <ogc:Literal>\|</ogc:Literal>
         </ogc:Function>
         <ogc:Literal>0</ogc:Literal>
        </ogc:PropertyIsEqualTo>

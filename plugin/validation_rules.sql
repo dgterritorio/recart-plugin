@@ -305,6 +305,25 @@ $$Todos os objetos do Tema "Altimetria" e os objetos tridimensionais (3D) dos Te
 $$select * from validation.rg4_1_validation(1, '%s'::geometry, '%s'::json)$$,
 $$select * from validation.rg4_1_validation(2, '%s'::geometry, '%s'::json)$$ );
 
+-- consistência das linhas de quebra (vértices vs TIN)
+delete from validation.rules where code = 'rg_4_1_2';
+insert into validation.rules ( code, name, rule, scope, entity,  query, query_nd2 )
+values ('rg_4_1_2', 'Consistência tridimensional (Parte 1 - Linha de quebra)',
+$$Todos os objetos tridimensionais (3D) são consistentes entre si.
+Quando os objetos se intersectam no espaço essa interseção está materializada através de vértices coincidentes e tridimensionalmente coerentes.$$,
+$$Todos os objetos do Tema "Altimetria" e os objetos tridimensionais (3D) dos Temas "Hidrografia", "Transportes" e "Construções"$$, 'linha_de_quebra',
+$$select * from validation.rg4_1_2_validation(1, '%s'::json)$$,
+$$select * from validation.rg4_1_2_validation(2, '%s'::json)$$ );
+
+delete from validation.rules_area where code = 'rg_4_1_2';
+insert into validation.rules_area ( code, name, rule, scope, entity,  query, query_nd2 )
+values ('rg_4_1_2', 'Consistência tridimensional (Parte 1 - Linha de quebra)',
+$$Todos os objetos tridimensionais (3D) são consistentes entre si.
+Quando os objetos se intersectam no espaço essa interseção está materializada através de vértices coincidentes e tridimensionalmente coerentes.$$,
+$$Todos os objetos do Tema "Altimetria" e os objetos tridimensionais (3D) dos Temas "Hidrografia", "Transportes" e "Construções"$$, 'linha_de_quebra',
+$$select * from validation.rg4_1_2_validation(1, '%s'::geometry, '%s'::json)$$,
+$$select * from validation.rg4_1_2_validation(2, '%s'::geometry, '%s'::json)$$ );
+
 -- "Transportes" NoTransRodov <-> SegViaRodov
 -- "Transportes" NoTransFerrov <-> SegViaFerrea
 -- "Hidrografia" os nós hidrográficos têm que coincidir com eixos de água
@@ -558,14 +577,14 @@ $$select * from validation.re3_2_new_validation(1, '%s'::json)$$,
 $$select * from validation.re3_2_new_validation(2, '%s'::json)$$ );
 
 delete from validation.rules_area where code = 're3_2';
-insert into validation.rules_area ( code, name, rule, scope,  query, query_nd2 ) 
+insert into validation.rules_area ( code, name, rule, scope,  query, query_nd2, is_global ) 
 values ('re3_2', 'Equidistância natural', 
 $$A equidistância natural entre os objetos "Curva de nível" é:
  - NdD1: 2 m;
  - NdD2: 5 m.$$, 
 $$"Curva de nível".$$,
-$$select * from validation.re3_2_new_validation(1, '%s'::geometry, '%s'::json)$$,
-$$select * from validation.re3_2_new_validation(2, '%s'::geometry, '%s'::json)$$ );
+$$select * from validation.re3_2_new_validation(1, '%s'::json)$$,
+$$select * from validation.re3_2_new_validation(2, '%s'::json)$$, true );
 
 -- Pontos cotados
 delete from validation.rules where code = 're3_3';
@@ -601,17 +620,17 @@ for desconhecido, é feita a partir da informação visual disponível.$$,
 $$"Água lêntica".$$, 'agua_lentica',
 $$with 
 total as (select count(*) from {schema}.agua_lentica),
-good as (select count(*) from {schema}.agua_lentica al where (cota_plena_armazenamento=true) or (cota_plena_armazenamento=false and data_fonte_dados is not null)),
-bad as (select count(*) from {schema}.agua_lentica al where (cota_plena_armazenamento=false and data_fonte_dados is null))
+good as (select count(*) from {schema}.agua_lentica al where (cota_plena_armazenamento is true or data_fonte_dados is not null)),
+bad as (select count(*) from {schema}.agua_lentica al where (cota_plena_armazenamento is not true and data_fonte_dados is null))
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$with 
 total as (select count(*) from {schema}.agua_lentica),
-good as (select count(*) from {schema}.agua_lentica al where (cota_plena_armazenamento=true) or (cota_plena_armazenamento=false and data_fonte_dados is not null)),
-bad as (select count(*) from {schema}.agua_lentica al where (cota_plena_armazenamento=false and data_fonte_dados is null))
+good as (select count(*) from {schema}.agua_lentica al where (cota_plena_armazenamento is true or data_fonte_dados is not null)),
+bad as (select count(*) from {schema}.agua_lentica al where (cota_plena_armazenamento is not true and data_fonte_dados is null))
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
-$$select * from {schema}.agua_lentica al where (cota_plena_armazenamento=false and data_fonte_dados is null)$$ );
+$$select * from {schema}.agua_lentica al where (cota_plena_armazenamento is not true and data_fonte_dados is null)$$ );
 
 delete from validation.rules_area where code = 're4_1_1';
 insert into validation.rules_area ( code, name, rule, scope, entity,  query, query_nd2, report ) 
@@ -621,18 +640,18 @@ sempre feita à custa da cota plena de armazenamento. Se este valor
 for desconhecido, é feita a partir da informação visual disponível.$$, 
 $$"Água lêntica".$$, 'agua_lentica',
 $$with 
-total as (select count(*) from {schema}.agua_lentica where ST_Intersects(geometria, '%1$s')),
-good as (select count(*) from {schema}.agua_lentica al where (cota_plena_armazenamento=true) or (cota_plena_armazenamento=false and data_fonte_dados is not null) and ST_Intersects(geometria, '%1$s')),
-bad as (select count(*) from {schema}.agua_lentica al where (cota_plena_armazenamento=false and data_fonte_dados is null) and ST_Intersects(geometria, '%1$s'))
+total as (select count(*) from {schema}.agua_lentica where ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
+good as (select count(*) from {schema}.agua_lentica al where (cota_plena_armazenamento is true or data_fonte_dados is not null) and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
+bad as (select count(*) from {schema}.agua_lentica al where (cota_plena_armazenamento is not true and data_fonte_dados is null) and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s'))
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$with 
-total as (select count(*) from {schema}.agua_lentica where ST_Intersects(geometria, '%1$s')),
-good as (select count(*) from {schema}.agua_lentica al where (cota_plena_armazenamento=true) or (cota_plena_armazenamento=false and data_fonte_dados is not null) and ST_Intersects(geometria, '%1$s')),
-bad as (select count(*) from {schema}.agua_lentica al where (cota_plena_armazenamento=false and data_fonte_dados is null) and ST_Intersects(geometria, '%1$s'))
+total as (select count(*) from {schema}.agua_lentica where ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
+good as (select count(*) from {schema}.agua_lentica al where (cota_plena_armazenamento is true or data_fonte_dados is not null) and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
+bad as (select count(*) from {schema}.agua_lentica al where (cota_plena_armazenamento is not true and data_fonte_dados is null) and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s'))
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
-$$select * from {schema}.agua_lentica al where (cota_plena_armazenamento=false and data_fonte_dados is null) and ST_Intersects(geometria, '%1$s')$$ );
+$$select * from {schema}.agua_lentica al where (cota_plena_armazenamento is not true and data_fonte_dados is null) and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')$$ );
 
 
 delete from validation.rules where code = 're4_1_2';
@@ -662,18 +681,18 @@ $$A representação de "Água lêntica" ("Lagoa", "Albufeira" ou "Charca") é
 sempre feita à custa da cota plena de armazenamento. Este valor deve ser consistente na sua geometria (constante).$$, 
 $$"Água lêntica".$$, 'agua_lentica',
 $$with 
-total as (select count(*) from {schema}.agua_lentica where ST_Intersects(geometria, '%1$s')),
-good as (select count(*) from {schema}.agua_lentica al where ST_ZMax(geometria) = ST_ZMin(geometria) and ST_Intersects(geometria, '%1$s')),
-bad as (select count(*) from {schema}.agua_lentica al where ST_ZMax(geometria) != ST_ZMin(geometria) and ST_Intersects(geometria, '%1$s'))
+total as (select count(*) from {schema}.agua_lentica where ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
+good as (select count(*) from {schema}.agua_lentica al where ST_ZMax(geometria) = ST_ZMin(geometria) and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
+bad as (select count(*) from {schema}.agua_lentica al where ST_ZMax(geometria) != ST_ZMin(geometria) and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s'))
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$with 
-total as (select count(*) from {schema}.agua_lentica where ST_Intersects(geometria, '%1$s')),
-good as (select count(*) from {schema}.agua_lentica al where ST_ZMax(geometria) = ST_ZMin(geometria) and ST_Intersects(geometria, '%1$s')),
-bad as (select count(*) from {schema}.agua_lentica al where ST_ZMax(geometria) != ST_ZMin(geometria) and ST_Intersects(geometria, '%1$s'))
+total as (select count(*) from {schema}.agua_lentica where ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
+good as (select count(*) from {schema}.agua_lentica al where ST_ZMax(geometria) = ST_ZMin(geometria) and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
+bad as (select count(*) from {schema}.agua_lentica al where ST_ZMax(geometria) != ST_ZMin(geometria) and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s'))
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
-$$select * from {schema}.agua_lentica al where ST_ZMax(geometria) != ST_ZMin(geometria) and ST_Intersects(geometria, '%1$s')$$ );
+$$select * from {schema}.agua_lentica al where ST_ZMax(geometria) != ST_ZMin(geometria) and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')$$ );
 
 
 delete from validation.rules where code = 're4_2';
@@ -759,68 +778,68 @@ A representação da "Eclusa" é sempre feita através de um polígono.$$,
 $$"Barreira".$$, 'barreira',
 $$with 
 total_a as (select count(*) from {schema}.barreira b, {schema}.valor_barreira vb
-	where b.valor_barreira = vb.identificador and (lower(vb.descricao) = 'dique' or lower(vb.descricao) = 'comporta') and ST_Intersects(geometria, '%1$s')),
+	where b.valor_barreira = vb.identificador and (lower(vb.descricao) = 'dique' or lower(vb.descricao) = 'comporta') and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 good_a as (select count(*)
 	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador 
 	and (lower(vb.descricao) = 'dique' or lower(vb.descricao) = 'comporta')
-	and geometrytype(b.geometria) = 'LINESTRING' and ST_Intersects(geometria, '%1$s')),
+	and geometrytype(b.geometria) = 'LINESTRING' and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 bad_a as (select count(*)
 	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador 
 	and (lower(vb.descricao) = 'dique' or lower(vb.descricao) = 'comporta')
-	and geometrytype(b.geometria) != 'LINESTRING' and ST_Intersects(geometria, '%1$s')),
+	and geometrytype(b.geometria) != 'LINESTRING' and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 total_b as (select count(*) from {schema}.barreira b, {schema}.valor_barreira vb
-	where b.valor_barreira = vb.identificador and lower(vb.descricao) = 'eclusa' and ST_Intersects(geometria, '%1$s')),
+	where b.valor_barreira = vb.identificador and lower(vb.descricao) = 'eclusa' and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 good_b as (select count(*)
 	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador 
 	and lower(vb.descricao) = 'eclusa'
-	and geometrytype(b.geometria) = 'POLYGON' and ST_Intersects(geometria, '%1$s')),
+	and geometrytype(b.geometria) = 'POLYGON' and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 bad_b as (select count(*)
 	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador 
 	and lower(vb.descricao) = 'eclusa'
-	and geometrytype(b.geometria) != 'POLYGON' and ST_Intersects(geometria, '%1$s'))
+	and geometrytype(b.geometria) != 'POLYGON' and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s'))
 select total_a.count + total_b.count as total, good_a.count + good_b.count as good, bad_a.count + bad_b.count as bad
 from total_a, good_a, bad_a, total_b, good_b, bad_b $$,
 $$with 
 total_a as (select count(*) from {schema}.barreira b, {schema}.valor_barreira vb
-	where b.valor_barreira = vb.identificador and (lower(vb.descricao) = 'dique' or lower(vb.descricao) = 'comporta') and ST_Intersects(geometria, '%1$s')),
+	where b.valor_barreira = vb.identificador and (lower(vb.descricao) = 'dique' or lower(vb.descricao) = 'comporta') and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 good_a as (select count(*)
 	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador 
 	and (lower(vb.descricao) = 'dique' or lower(vb.descricao) = 'comporta')
-	and geometrytype(b.geometria) = 'LINESTRING' and ST_Intersects(geometria, '%1$s')),
+	and geometrytype(b.geometria) = 'LINESTRING' and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 bad_a as (select count(*)
 	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador 
 	and (lower(vb.descricao) = 'dique' or lower(vb.descricao) = 'comporta')
-	and geometrytype(b.geometria) != 'LINESTRING' and ST_Intersects(geometria, '%1$s')),
+	and geometrytype(b.geometria) != 'LINESTRING' and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 total_b as (select count(*) from {schema}.barreira b, {schema}.valor_barreira vb
-	where b.valor_barreira = vb.identificador and lower(vb.descricao) = 'eclusa' and ST_Intersects(geometria, '%1$s')),
+	where b.valor_barreira = vb.identificador and lower(vb.descricao) = 'eclusa' and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 good_b as (select count(*)
 	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador 
 	and lower(vb.descricao) = 'eclusa'
-	and geometrytype(b.geometria) = 'POLYGON' and ST_Intersects(geometria, '%1$s')),
+	and geometrytype(b.geometria) = 'POLYGON' and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 bad_b as (select count(*)
 	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador 
 	and lower(vb.descricao) = 'eclusa'
-	and geometrytype(b.geometria) != 'POLYGON' and ST_Intersects(geometria, '%1$s'))
+	and geometrytype(b.geometria) != 'POLYGON' and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s'))
 select total_a.count + total_b.count as total, good_a.count + good_b.count as good, bad_a.count + bad_b.count as bad
 from total_a, good_a, bad_a, total_b, good_b, bad_b $$,
 $$select b.*
 	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador 
 	and (lower(vb.descricao) = 'dique' or lower(vb.descricao) = 'comporta')
-	and geometrytype(b.geometria) != 'LINESTRING' and ST_Intersects(geometria, '%1$s')
+	and geometrytype(b.geometria) != 'LINESTRING' and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')
 union	
 select b.*	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador 
 	and lower(vb.descricao) = 'eclusa'
-	and geometrytype(b.geometria) != 'POLYGON' and ST_Intersects(geometria, '%1$s')$$ );
+	and geometrytype(b.geometria) != 'POLYGON' and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')$$ );
 
 -- TODO
 --Sempre que for possível, a representação desta linha deve coincidir com o
@@ -879,35 +898,35 @@ $$with
 total as (select count(*)
 	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador and (vb.descricao ilike '%%betão' or vb.descricao ilike '%%terra' or vb.descricao ilike '%%açude ou represa')
-	and ST_Intersects(geometria, '%1$s')),
+	and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 good as (select count(*)
 	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador and (vb.descricao ilike '%%betão' or vb.descricao ilike '%%terra' or vb.descricao ilike '%%açude ou represa') and geometrytype(b.geometria) = 'LINESTRING'
-	and ST_Intersects(geometria, '%1$s')),
+	and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 bad as (select count(*)
 	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador and (vb.descricao ilike '%%betão' or vb.descricao ilike '%%terra' or vb.descricao ilike '%%açude ou represa') and geometrytype(b.geometria) != 'LINESTRING'
-	and ST_Intersects(geometria, '%1$s'))
+	and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s'))
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$with 
 total as (select count(*)
 	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador and (vb.descricao ilike '%%betão' or vb.descricao ilike '%%terra' or vb.descricao ilike '%%açude ou represa')
-	and ST_Intersects(geometria, '%1$s')),
+	and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 good as (select count(*)
 	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador and (vb.descricao ilike '%%betão' or vb.descricao ilike '%%terra' or vb.descricao ilike '%%açude ou represa') and geometrytype(b.geometria) = 'LINESTRING'
-	and ST_Intersects(geometria, '%1$s')),
+	and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 bad as (select count(*)
 	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador and (vb.descricao ilike '%%betão' or vb.descricao ilike '%%terra' or vb.descricao ilike '%%açude ou represa') and geometrytype(b.geometria) != 'LINESTRING'
-	and ST_Intersects(geometria, '%1$s'))
+	and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s'))
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$select b.*
 	from {schema}.barreira b, {schema}.valor_barreira vb
-	where b.valor_barreira = vb.identificador and (vb.descricao ilike '%%betão' or vb.descricao ilike '%%terra' or vb.descricao ilike '%%açude ou represa') and geometrytype(b.geometria) != 'LINESTRING' and ST_Intersects(geometria, '%1$s')$$ );
+	where b.valor_barreira = vb.identificador and (vb.descricao ilike '%%betão' or vb.descricao ilike '%%terra' or vb.descricao ilike '%%açude ou represa') and geometrytype(b.geometria) != 'LINESTRING' and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')$$ );
 
 
 delete from validation.rules where code = 're4_3_2';
@@ -973,18 +992,18 @@ $$with
 total as (select count(*)
 	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador and (vb.descricao ilike '%%betão' or vb.descricao ilike '%%terra')
-	and ST_Intersects(geometria, '%1$s')),
+	and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 good as (select count(*)
 		from {schema}.barreira b, {schema}.valor_barreira vb
 		where b.valor_barreira = vb.identificador and (vb.descricao ilike '%%betão' or vb.descricao ilike '%%terra')
-		and ST_Intersects(geometria, '%1$s')
+		and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')
 		and exists (select e.* 
 	from {schema}.edificio e, {schema}.valor_forma_edificio vfe
 	where e.valor_forma_edificio = vfe.identificador and lower(vfe.descricao) = 'barragem' and ST_CoveredBy(b.geometria, e.geometria) )),
 bad as (select count(*)
 		from {schema}.barreira b, {schema}.valor_barreira vb
 		where b.valor_barreira = vb.identificador and (vb.descricao ilike '%%betão' or vb.descricao ilike '%%terra')
-		and ST_Intersects(geometria, '%1$s')
+		and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')
 		and not exists (select e.* 
 	from {schema}.edificio e, {schema}.valor_forma_edificio vfe
 	where e.valor_forma_edificio = vfe.identificador and lower(vfe.descricao) = 'barragem' and ST_CoveredBy(b.geometria, e.geometria) ))
@@ -994,18 +1013,18 @@ $$with
 total as (select count(*)
 	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador and (vb.descricao ilike '%%betão' or vb.descricao ilike '%%terra')
-	and ST_Intersects(geometria, '%1$s')),
+	and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 good as (select count(*)
 		from {schema}.barreira b, {schema}.valor_barreira vb
 		where b.valor_barreira = vb.identificador and (vb.descricao ilike '%%betão' or vb.descricao ilike '%%terra')
-		and ST_Intersects(geometria, '%1$s')
+		and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')
 		and exists (select e.* 
 	from {schema}.edificio e, {schema}.valor_forma_edificio vfe
 	where e.valor_forma_edificio = vfe.identificador and lower(vfe.descricao) = 'barragem' and ST_CoveredBy(b.geometria, e.geometria) )),
 bad as (select count(*)
 		from {schema}.barreira b, {schema}.valor_barreira vb
 		where b.valor_barreira = vb.identificador and (vb.descricao ilike '%%betão' or vb.descricao ilike '%%terra')
-		and ST_Intersects(geometria, '%1$s')
+		and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')
 		and not exists (select e.* 
 	from {schema}.edificio e, {schema}.valor_forma_edificio vfe
 	where e.valor_forma_edificio = vfe.identificador and lower(vfe.descricao) = 'barragem' and ST_CoveredBy(b.geometria, e.geometria) ))
@@ -1014,7 +1033,7 @@ from total, good, bad $$,
 $$select b.*
 	from {schema}.barreira b, {schema}.valor_barreira vb
 	where b.valor_barreira = vb.identificador and (vb.descricao ilike '%%betão' or vb.descricao ilike '%%terra')
-	and ST_Intersects(geometria, '%1$s')
+	and ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')
 	and not exists (select e.* 
 from {schema}.edificio e, {schema}.valor_forma_edificio vfe
 where e.valor_forma_edificio = vfe.identificador and lower(vfe.descricao) = 'barragem' and ST_CoveredBy(b.geometria, e.geometria) )$$ );
@@ -1134,23 +1153,23 @@ quando (também) é representado através de um polígono "Curso de água -
 área".$$,
 $$"Curso de água - eixo".$$, 'curso_de_agua_area',
 $$with 
-total as (select count(*) from {schema}.curso_de_agua_area where st_intersects(geometria, '%1$s')),
+total as (select count(*) from {schema}.curso_de_agua_area where st_intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 good as (select count(*) from {schema}.curso_de_agua_area cdaa 
-	where st_intersects(geometria, '%1$s') and exists (select * from {schema}.curso_de_agua_eixo cdae where st_within( cdae.geometria, cdaa.geometria))),
+	where st_intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s') and exists (select * from {schema}.curso_de_agua_eixo cdae where st_within( cdae.geometria, cdaa.geometria))),
 bad as (select count(*) from {schema}.curso_de_agua_area cdaa 
-	where st_intersects(geometria, '%1$s') and not exists (select * from {schema}.curso_de_agua_eixo cdae where st_within( cdae.geometria, cdaa.geometria)))
+	where st_intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s') and not exists (select * from {schema}.curso_de_agua_eixo cdae where st_within( cdae.geometria, cdaa.geometria)))
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$with 
-total as (select count(*) from {schema}.curso_de_agua_area where st_intersects(geometria, '%1$s')),
+total as (select count(*) from {schema}.curso_de_agua_area where st_intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 good as (select count(*) from {schema}.curso_de_agua_area cdaa 
-	where st_intersects(geometria, '%1$s') and exists (select * from {schema}.curso_de_agua_eixo cdae where st_within( cdae.geometria, cdaa.geometria))),
+	where st_intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s') and exists (select * from {schema}.curso_de_agua_eixo cdae where st_within( cdae.geometria, cdaa.geometria))),
 bad as (select count(*) from {schema}.curso_de_agua_area cdaa 
-	where st_intersects(geometria, '%1$s') and not exists (select * from {schema}.curso_de_agua_eixo cdae where st_within( cdae.geometria, cdaa.geometria)))
+	where st_intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s') and not exists (select * from {schema}.curso_de_agua_eixo cdae where st_within( cdae.geometria, cdaa.geometria)))
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$select * from {schema}.curso_de_agua_area cdaa 
-where st_intersects(geometria, '%1$s') and not exists (select * from {schema}.curso_de_agua_eixo cdae where st_within( cdae.geometria, cdaa.geometria))$$ );
+where st_intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s') and not exists (select * from {schema}.curso_de_agua_eixo cdae where st_within( cdae.geometria, cdaa.geometria))$$ );
 
 -- Garantir a monotonia de uma LineString
 delete from validation.rules where code = 're4_5_2';
@@ -1444,36 +1463,36 @@ values ('re4_9_1', 'Conexão entre o eixo de curso de água e os nós hidrográf
 $$Cada "Curso de água - eixo" conecta obrigatoriamente com dois objetos "Nó hidrográfico".$$, 
 $$"Curso de água - eixo" e "Nó hidrográfico".$$, 'curso_de_agua_eixo',
 $$with 
-total as (select count(*) from {schema}.curso_de_agua_eixo where ST_Intersects(geometria, '%1$s')),
+total as (select count(*) from {schema}.curso_de_agua_eixo where ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 good as (select count(cdae.*)
 	from {schema}.curso_de_agua_eixo cdae, validation.area_trabalho_multi adt
-	where ST_Intersects(cdae.geometria, '%1$s') and ((ST_StartPoint(cdae.geometria) in (select geometria from {schema}.no_hidrografico) and ST_EndPoint(cdae.geometria) in (select geometria from {schema}.no_hidrografico))
+	where ST_Intersects(cdae.geometria, '%1$s') and validation.owned_by(cdae.geometria, '%1$s') and ((ST_StartPoint(cdae.geometria) in (select geometria from {schema}.no_hidrografico) and ST_EndPoint(cdae.geometria) in (select geometria from {schema}.no_hidrografico))
 		or st_intersects(cdae.geometria, ST_Boundary(adt.geometria)))
 ),
 bad as (select count(cdae.*)
 	from {schema}.curso_de_agua_eixo cdae, validation.area_trabalho_multi adt
-	where ST_Intersects(cdae.geometria, '%1$s') and ((ST_StartPoint(cdae.geometria) not in (select geometria from {schema}.no_hidrografico) or ST_EndPoint(cdae.geometria) not in (select geometria from {schema}.no_hidrografico))
+	where ST_Intersects(cdae.geometria, '%1$s') and validation.owned_by(cdae.geometria, '%1$s') and ((ST_StartPoint(cdae.geometria) not in (select geometria from {schema}.no_hidrografico) or ST_EndPoint(cdae.geometria) not in (select geometria from {schema}.no_hidrografico))
 		and st_intersects(cdae.geometria, ST_Boundary(adt.geometria)) is not true)
 )
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad$$,
 $$with 
-total as (select count(*) from {schema}.curso_de_agua_eixo where ST_Intersects(geometria, '%1$s')),
+total as (select count(*) from {schema}.curso_de_agua_eixo where ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 good as (select count(cdae.*)
 	from {schema}.curso_de_agua_eixo cdae, validation.area_trabalho_multi adt
-	where ST_Intersects(cdae.geometria, '%1$s') and ((ST_StartPoint(cdae.geometria) in (select geometria from {schema}.no_hidrografico) and ST_EndPoint(cdae.geometria) in (select geometria from {schema}.no_hidrografico))
+	where ST_Intersects(cdae.geometria, '%1$s') and validation.owned_by(cdae.geometria, '%1$s') and ((ST_StartPoint(cdae.geometria) in (select geometria from {schema}.no_hidrografico) and ST_EndPoint(cdae.geometria) in (select geometria from {schema}.no_hidrografico))
 		or st_intersects(cdae.geometria, ST_Boundary(adt.geometria)))
 ),
 bad as (select count(cdae.*)
 	from {schema}.curso_de_agua_eixo cdae, validation.area_trabalho_multi adt
-	where ST_Intersects(cdae.geometria, '%1$s') and ((ST_StartPoint(cdae.geometria) not in (select geometria from {schema}.no_hidrografico) or ST_EndPoint(cdae.geometria) not in (select geometria from {schema}.no_hidrografico))
+	where ST_Intersects(cdae.geometria, '%1$s') and validation.owned_by(cdae.geometria, '%1$s') and ((ST_StartPoint(cdae.geometria) not in (select geometria from {schema}.no_hidrografico) or ST_EndPoint(cdae.geometria) not in (select geometria from {schema}.no_hidrografico))
 		and st_intersects(cdae.geometria, ST_Boundary(adt.geometria)) is not true)
 )
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad$$,
 $$select cdae.*
 	from {schema}.curso_de_agua_eixo cdae, validation.area_trabalho_multi adt
-	where ST_Intersects(cdae.geometria, '%1$s') and ((ST_StartPoint(cdae.geometria) not in (select geometria from {schema}.no_hidrografico) or ST_EndPoint(cdae.geometria) not in (select geometria from {schema}.no_hidrografico))
+	where ST_Intersects(cdae.geometria, '%1$s') and validation.owned_by(cdae.geometria, '%1$s') and ((ST_StartPoint(cdae.geometria) not in (select geometria from {schema}.no_hidrografico) or ST_EndPoint(cdae.geometria) not in (select geometria from {schema}.no_hidrografico))
 		and st_intersects(cdae.geometria, ST_Boundary(adt.geometria)) is not true)$$ );
 
 
@@ -1527,32 +1546,32 @@ values ('re4_9_2', 'Conexão entre o eixo de curso de água e os nós hidrográf
 $$Um "Nó hidrográfico" conecta obrigatoriamente com pelo menos um "Curso de água - eixo".$$, 
 $$"Curso de água - eixo" e "Nó hidrográfico".$$, 'no_hidrografico',
 $$with 
-total as (select count(*) from {schema}.no_hidrografico where ST_Intersects(geometria, '%1$s')),
+total as (select count(*) from {schema}.no_hidrografico where ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 good as (select count(*) 
 	from {schema}.no_hidrografico
-	where ST_Intersects(geometria, '%1$s') and geometria in (
+	where ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s') and geometria in (
 	select ST_StartPoint(geometria) from {schema}.curso_de_agua_eixo cdae
 	union
 	select ST_EndPoint(geometria) from {schema}.curso_de_agua_eixo cdae)),
 bad as (select count(*) 
 	from {schema}.no_hidrografico
-	where ST_Intersects(geometria, '%1$s') and geometria not in (
+	where ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s') and geometria not in (
 	select ST_StartPoint(geometria) from {schema}.curso_de_agua_eixo cdae
 	union
 	select ST_EndPoint(geometria) from {schema}.curso_de_agua_eixo cdae))
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$with 
-total as (select count(*) from {schema}.no_hidrografico where ST_Intersects(geometria, '%1$s')),
+total as (select count(*) from {schema}.no_hidrografico where ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s')),
 good as (select count(*) 
 	from {schema}.no_hidrografico
-	where ST_Intersects(geometria, '%1$s') and geometria in (
+	where ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s') and geometria in (
 	select ST_StartPoint(geometria) from {schema}.curso_de_agua_eixo cdae
 	union
 	select ST_EndPoint(geometria) from {schema}.curso_de_agua_eixo cdae)),
 bad as (select count(*) 
 	from {schema}.no_hidrografico
-	where ST_Intersects(geometria, '%1$s') and geometria not in (
+	where ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s') and geometria not in (
 	select ST_StartPoint(geometria) from {schema}.curso_de_agua_eixo cdae
 	union
 	select ST_EndPoint(geometria) from {schema}.curso_de_agua_eixo cdae))
@@ -1560,7 +1579,7 @@ select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$ select *
 from {schema}.no_hidrografico
-where ST_Intersects(geometria, '%1$s') and geometria not in (
+where ST_Intersects(geometria, '%1$s') and validation.owned_by(geometria, '%1$s') and geometria not in (
 select ST_StartPoint(geometria) from {schema}.curso_de_agua_eixo cdae
 union
 select ST_EndPoint(geometria) from {schema}.curso_de_agua_eixo cdae) $$ );
@@ -1663,7 +1682,8 @@ insert into validation.rules_area ( code, name, rule, scope, entity, query, quer
 values ('re4_11', 'Hierarquia dos nós hidrográficos', 
 $$Quando um “Curso de água - eixo” interseta outro e, simultaneamente, 
 observa-se uma alteração de atributos, o “Nó hidrográfico” assume o valor 
-“Junção”. Apenas é inserido um nó que assume o valor “Junção” prevalecendo este sobre o valor “Pseudo-nó$$, 
+“Junção”. Apenas é inserido um nó que assume o valor “Junção” prevalecendo este sobre o valor “Pseudo-nó”.
+Se coincidir com um nó de variação ou regulação de fluxo, estes prevalecem sobre a “Junção”.$$, 
 $$"Curso de água - eixo, Nó hidrográfico".$$, 'curso_de_agua_eixo',
 $$select * from validation.re4_11_validation(1, '%s'::geometry, '%s'::json)$$,
 $$select * from validation.re4_11_validation(2, '%s'::geometry, '%s'::json)$$ );
@@ -1728,34 +1748,34 @@ aéreo".$$, 'area_infra_trans_aereo',
 $$with 
 total as (select count(ai.*)
 	from {schema}.area_infra_trans_aereo  ai, {schema}.valor_tipo_area_infra_trans_aereo v
-	where ai.valor_tipo_area_infra_trans_aereo = v.identificador and v.descricao = 'Área da infraestrutura'),
+	where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and ai.valor_tipo_area_infra_trans_aereo = v.identificador and v.descricao = 'Área da infraestrutura'),
 good as (select count(ai.*)
 	from {schema}.area_infra_trans_aereo  ai, {schema}.valor_tipo_area_infra_trans_aereo v
-	where ST_Intersects(geometria, '%1$s'::geometry) and ai.valor_tipo_area_infra_trans_aereo = v.identificador and v.descricao = 'Área da infraestrutura'
+	where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and ai.valor_tipo_area_infra_trans_aereo = v.identificador and v.descricao = 'Área da infraestrutura'
 	and exists (select * from {schema}.infra_trans_aereo where st_contains(ST_Envelope(ai.geometria), geometria))),
 bad as (select count(ai.*)
 	from {schema}.area_infra_trans_aereo  ai, {schema}.valor_tipo_area_infra_trans_aereo v
-	where ST_Intersects(geometria, '%1$s'::geometry) and ai.valor_tipo_area_infra_trans_aereo = v.identificador and v.descricao = 'Área da infraestrutura'
+	where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and ai.valor_tipo_area_infra_trans_aereo = v.identificador and v.descricao = 'Área da infraestrutura'
 	and not exists (select * from {schema}.infra_trans_aereo where st_contains(ST_Envelope(ai.geometria), geometria)))
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$with 
 total as (select count(ai.*)
 	from {schema}.area_infra_trans_aereo  ai, {schema}.valor_tipo_area_infra_trans_aereo v
-	where ST_Intersects(geometria, '%1$s'::geometry) and ai.valor_tipo_area_infra_trans_aereo = v.identificador and v.descricao = 'Área da infraestrutura'),
+	where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and ai.valor_tipo_area_infra_trans_aereo = v.identificador and v.descricao = 'Área da infraestrutura'),
 good as (select count(ai.*)
 	from {schema}.area_infra_trans_aereo  ai, {schema}.valor_tipo_area_infra_trans_aereo v
-	where ST_Intersects(geometria, '%1$s'::geometry) and ai.valor_tipo_area_infra_trans_aereo = v.identificador and v.descricao = 'Área da infraestrutura'
+	where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and ai.valor_tipo_area_infra_trans_aereo = v.identificador and v.descricao = 'Área da infraestrutura'
 	and exists (select * from {schema}.infra_trans_aereo where st_contains(ST_Envelope(ai.geometria), geometria))),
 bad as (select count(ai.*)
 	from {schema}.area_infra_trans_aereo  ai, {schema}.valor_tipo_area_infra_trans_aereo v
-	where ST_Intersects(geometria, '%1$s'::geometry) and ai.valor_tipo_area_infra_trans_aereo = v.identificador and v.descricao = 'Área da infraestrutura'
+	where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and ai.valor_tipo_area_infra_trans_aereo = v.identificador and v.descricao = 'Área da infraestrutura'
 	and not exists (select * from {schema}.infra_trans_aereo where st_contains(ST_Envelope(ai.geometria), geometria)))
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$select ai.*
 	from {schema}.area_infra_trans_aereo  ai, {schema}.valor_tipo_area_infra_trans_aereo v
-	where ST_Intersects(geometria, '%1$s'::geometry) and ai.valor_tipo_area_infra_trans_aereo = v.identificador and v.descricao = 'Área da infraestrutura'
+	where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and ai.valor_tipo_area_infra_trans_aereo = v.identificador and v.descricao = 'Área da infraestrutura'
 	and not exists (select * from {schema}.infra_trans_aereo where st_contains(ST_Envelope(ai.geometria), geometria))$$ );
 
 
@@ -1856,9 +1876,9 @@ $$"Área da infraestrutura de transporte aéreo" e "Infraestrutura de transporte
 aéreo".$$, 'infra_trans_aereo',
 $$with 
 total as (select count(ia.*) from {schema}.infra_trans_aereo  ia, {schema}.valor_tipo_infra_trans_aereo via
-	 where ia.valor_tipo_infra_trans_aereo = via.identificador and (via.descricao = 'Heliporto' or via.descricao = 'Aeródromo com heliporto')),
+	 where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and ia.valor_tipo_infra_trans_aereo = via.identificador and (via.descricao = 'Heliporto' or via.descricao = 'Aeródromo com heliporto')),
 good as ( select count(ia.*) from {schema}.infra_trans_aereo  ia, {schema}.valor_tipo_infra_trans_aereo via
-	 where ST_Intersects(geometria, '%1$s'::geometry) and ia.valor_tipo_infra_trans_aereo = via.identificador and (via.descricao = 'Heliporto' or via.descricao = 'Aeródromo com heliporto')
+	 where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and ia.valor_tipo_infra_trans_aereo = via.identificador and (via.descricao = 'Heliporto' or via.descricao = 'Aeródromo com heliporto')
 	 and exists (
 		select aia.*
 		from {schema}.area_infra_trans_aereo  aia, {schema}.valor_tipo_area_infra_trans_aereo v
@@ -1872,7 +1892,7 @@ good as ( select count(ia.*) from {schema}.infra_trans_aereo  ia, {schema}.valor
 			)
 	 )),
 bad as ( select count(ia.*) from {schema}.infra_trans_aereo  ia, {schema}.valor_tipo_infra_trans_aereo via
-	 where ST_Intersects(geometria, '%1$s'::geometry) and ia.valor_tipo_infra_trans_aereo = via.identificador and (via.descricao = 'Heliporto' or via.descricao = 'Aeródromo com heliporto')
+	 where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and ia.valor_tipo_infra_trans_aereo = via.identificador and (via.descricao = 'Heliporto' or via.descricao = 'Aeródromo com heliporto')
 	 and not exists (
 		select aia.*
 		from {schema}.area_infra_trans_aereo  aia, {schema}.valor_tipo_area_infra_trans_aereo v
@@ -1889,9 +1909,9 @@ select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$with 
 total as (select count(ia.*) from {schema}.infra_trans_aereo  ia, {schema}.valor_tipo_infra_trans_aereo via
-	 where ia.valor_tipo_infra_trans_aereo = via.identificador and (via.descricao = 'Heliporto' or via.descricao = 'Aeródromo com heliporto')),
+	 where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and ia.valor_tipo_infra_trans_aereo = via.identificador and (via.descricao = 'Heliporto' or via.descricao = 'Aeródromo com heliporto')),
 good as ( select count(ia.*) from {schema}.infra_trans_aereo  ia, {schema}.valor_tipo_infra_trans_aereo via
-	 where ST_Intersects(geometria, '%1$s'::geometry) and ia.valor_tipo_infra_trans_aereo = via.identificador and (via.descricao = 'Heliporto' or via.descricao = 'Aeródromo com heliporto')
+	 where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and ia.valor_tipo_infra_trans_aereo = via.identificador and (via.descricao = 'Heliporto' or via.descricao = 'Aeródromo com heliporto')
 	 and exists (
 		select aia.*
 		from {schema}.area_infra_trans_aereo  aia, {schema}.valor_tipo_area_infra_trans_aereo v
@@ -1905,7 +1925,7 @@ good as ( select count(ia.*) from {schema}.infra_trans_aereo  ia, {schema}.valor
 			)
 	 )),
 bad as ( select count(ia.*) from {schema}.infra_trans_aereo  ia, {schema}.valor_tipo_infra_trans_aereo via
-	 where ST_Intersects(geometria, '%1$s'::geometry) and ia.valor_tipo_infra_trans_aereo = via.identificador and (via.descricao = 'Heliporto' or via.descricao = 'Aeródromo com heliporto')
+	 where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and ia.valor_tipo_infra_trans_aereo = via.identificador and (via.descricao = 'Heliporto' or via.descricao = 'Aeródromo com heliporto')
 	 and not exists (
 		select aia.*
 		from {schema}.area_infra_trans_aereo  aia, {schema}.valor_tipo_area_infra_trans_aereo v
@@ -1921,7 +1941,7 @@ bad as ( select count(ia.*) from {schema}.infra_trans_aereo  ia, {schema}.valor_
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$ select ia.* from {schema}.infra_trans_aereo  ia, {schema}.valor_tipo_infra_trans_aereo via
- where ST_Intersects(geometria, '%1$s'::geometry) and ia.valor_tipo_infra_trans_aereo = via.identificador and (via.descricao = 'Heliporto' or via.descricao = 'Aeródromo com heliporto')
+ where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and ia.valor_tipo_infra_trans_aereo = via.identificador and (via.descricao = 'Heliporto' or via.descricao = 'Aeródromo com heliporto')
  and not exists (
 	select aia.*
 	from {schema}.area_infra_trans_aereo  aia, {schema}.valor_tipo_area_infra_trans_aereo v
@@ -2025,36 +2045,36 @@ $$Um "Segmento da via-férrea" conecta obrigatoriamente com dois objetos "Nó
 de transporte ferroviário".$$, 
 $$"Segmento da via-férrea" e "Nó de transporte ferroviário".$$, 'seg_via_ferrea',
 $$with 
-total as (select count(*) from {schema}.seg_via_ferrea),
+total as (select count(*) from {schema}.seg_via_ferrea where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s')),
 good as (select count(svf.*)
 	from {schema}.seg_via_ferrea svf, validation.area_trabalho_multi adt
-	where ST_Intersects(svf.geometria, '%1$s'::geometry) and ((ST_StartPoint(svf.geometria) in (select geometria from {schema}.no_trans_ferrov) and ST_EndPoint(svf.geometria) in (select geometria from {schema}.no_trans_ferrov))
+	where ST_Intersects(svf.geometria, '%1$s'::geometry) and validation.owned_by(svf.geometria, '%1$s') and ((ST_StartPoint(svf.geometria) in (select geometria from {schema}.no_trans_ferrov) and ST_EndPoint(svf.geometria) in (select geometria from {schema}.no_trans_ferrov))
 		or st_intersects(svf.geometria, ST_Boundary(adt.geometria)))
 ),
 bad as (select count(svf.*)
 	from {schema}.seg_via_ferrea svf, validation.area_trabalho_multi adt
-	where ST_Intersects(svf.geometria, '%1$s'::geometry) and (ST_StartPoint(svf.geometria) not in (select geometria from {schema}.no_trans_ferrov) or ST_EndPoint(svf.geometria) not in (select geometria from {schema}.no_trans_ferrov))
+	where ST_Intersects(svf.geometria, '%1$s'::geometry) and validation.owned_by(svf.geometria, '%1$s') and (ST_StartPoint(svf.geometria) not in (select geometria from {schema}.no_trans_ferrov) or ST_EndPoint(svf.geometria) not in (select geometria from {schema}.no_trans_ferrov))
 		and st_intersects(svf.geometria, ST_Boundary(adt.geometria)) is not true
 )
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad$$,
 $$with 
-total as (select count(*) from {schema}.seg_via_ferrea),
+total as (select count(*) from {schema}.seg_via_ferrea where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s')),
 good as (select count(svf.*)
 	from {schema}.seg_via_ferrea svf, validation.area_trabalho_multi adt
-	where ST_Intersects(svf.geometria, '%1$s'::geometry) and ((ST_StartPoint(svf.geometria) in (select geometria from {schema}.no_trans_ferrov) and ST_EndPoint(svf.geometria) in (select geometria from {schema}.no_trans_ferrov))
+	where ST_Intersects(svf.geometria, '%1$s'::geometry) and validation.owned_by(svf.geometria, '%1$s') and ((ST_StartPoint(svf.geometria) in (select geometria from {schema}.no_trans_ferrov) and ST_EndPoint(svf.geometria) in (select geometria from {schema}.no_trans_ferrov))
 		or st_intersects(svf.geometria, ST_Boundary(adt.geometria)))
 ),
 bad as (select count(svf.*)
 	from {schema}.seg_via_ferrea svf, validation.area_trabalho_multi adt
-	where ST_Intersects(svf.geometria, '%1$s'::geometry) and (ST_StartPoint(svf.geometria) not in (select geometria from {schema}.no_trans_ferrov) or ST_EndPoint(svf.geometria) not in (select geometria from {schema}.no_trans_ferrov))
+	where ST_Intersects(svf.geometria, '%1$s'::geometry) and validation.owned_by(svf.geometria, '%1$s') and (ST_StartPoint(svf.geometria) not in (select geometria from {schema}.no_trans_ferrov) or ST_EndPoint(svf.geometria) not in (select geometria from {schema}.no_trans_ferrov))
 		and st_intersects(svf.geometria, ST_Boundary(adt.geometria)) is not true
 )
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad$$,
 $$select svf.*
 	from {schema}.seg_via_ferrea svf, validation.area_trabalho_multi adt
-	where ST_Intersects(svf.geometria, '%1$s'::geometry) and (ST_StartPoint(svf.geometria) not in (select geometria from {schema}.no_trans_ferrov) or ST_EndPoint(svf.geometria) not in (select geometria from {schema}.no_trans_ferrov))
+	where ST_Intersects(svf.geometria, '%1$s'::geometry) and validation.owned_by(svf.geometria, '%1$s') and (ST_StartPoint(svf.geometria) not in (select geometria from {schema}.no_trans_ferrov) or ST_EndPoint(svf.geometria) not in (select geometria from {schema}.no_trans_ferrov))
 		and st_intersects(svf.geometria, ST_Boundary(adt.geometria)) is not true$$ );
 
 
@@ -2110,32 +2130,32 @@ $$Um "Nó de transporte ferroviário" conecta obrigatoriamente com pelo menos
 um "Segmento da via-férrea".$$, 
 $$"Segmento da via-férrea" e "Nó de transporte ferroviário".$$, 'no_trans_ferrov',
 $$with 
-total as (select count(*) from {schema}.no_trans_ferrov),
+total as (select count(*) from {schema}.no_trans_ferrov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s')),
 good as (select count(*) 
 	from {schema}.no_trans_ferrov
-	where ST_Intersects(geometria, '%1$s'::geometry) and geometria in (
+	where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and geometria in (
 	select ST_StartPoint(geometria) from {schema}.seg_via_ferrea
 	union
 	select ST_EndPoint(geometria) from {schema}.seg_via_ferrea)),
 bad as (select count(*) 
 	from {schema}.no_trans_ferrov
-	where ST_Intersects(geometria, '%1$s'::geometry) and geometria not in (
+	where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and geometria not in (
 	select ST_StartPoint(geometria) from {schema}.seg_via_ferrea
 	union
 	select ST_EndPoint(geometria) from {schema}.seg_via_ferrea))
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$with 
-total as (select count(*) from {schema}.no_trans_ferrov),
+total as (select count(*) from {schema}.no_trans_ferrov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s')),
 good as (select count(*) 
 	from {schema}.no_trans_ferrov
-	where ST_Intersects(geometria, '%1$s'::geometry) and geometria in (
+	where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and geometria in (
 	select ST_StartPoint(geometria) from {schema}.seg_via_ferrea
 	union
 	select ST_EndPoint(geometria) from {schema}.seg_via_ferrea)),
 bad as (select count(*) 
 	from {schema}.no_trans_ferrov
-	where ST_Intersects(geometria, '%1$s'::geometry) and geometria not in (
+	where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and geometria not in (
 	select ST_StartPoint(geometria) from {schema}.seg_via_ferrea
 	union
 	select ST_EndPoint(geometria) from {schema}.seg_via_ferrea))
@@ -2143,7 +2163,7 @@ select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$ select *
 	from {schema}.no_trans_ferrov
-	where ST_Intersects(geometria, '%1$s'::geometry) and geometria not in (
+	where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and geometria not in (
 	select ST_StartPoint(geometria) from {schema}.seg_via_ferrea
 	union
 	select ST_EndPoint(geometria) from {schema}.seg_via_ferrea)$$ );
@@ -2191,13 +2211,13 @@ good as (
 	select count(*) from {schema}.no_trans_ferrov n1
 	where geometria in (select geom from inter where count > 2)
 		and geometria not in (select geometria from {schema}.no_trans_ferrov n2 where n1.identificador <> n2.identificador)
-		and valor_tipo_no_trans_ferrov = '1'
+		and valor_tipo_no_trans_ferrov in ('1', '5')
 ),
 bad as (
 	select count(*) from {schema}.no_trans_ferrov n1
 	where geometria in (select geom from inter where count > 2)
 		and (geometria in (select geometria from {schema}.no_trans_ferrov n2 where n1.identificador <> n2.identificador)
-			or valor_tipo_no_trans_ferrov <> '1')
+			or valor_tipo_no_trans_ferrov not in ('1', '5'))
 ) select total.count as total, good.count as good, bad.count as bad from total, good, bad$$,
 $$with inter as (
 	select st_intersection(l1.geometria, l2.geometria) as geom, count(*) from {schema}.seg_via_ferrea l1
@@ -2206,7 +2226,7 @@ $$with inter as (
 ) select * from {schema}.no_trans_ferrov n1
 	where geometria in (select geom from inter where count > 2)
 		and (geometria in (select geometria from {schema}.no_trans_ferrov n2 where n1.identificador <> n2.identificador)
-			or valor_tipo_no_trans_ferrov <> '1')$$ );
+			or valor_tipo_no_trans_ferrov not in ('1', '5'))$$ );
 
 
 delete from validation.rules_area where code = 're5_2_5';
@@ -2221,28 +2241,28 @@ $$with inter as (
 		group by st_intersection(l1.geometria, l2.geometria)
 ),
 total as (
-	select count(*) from inter where count > 2
+	select count(*) from inter where count > 2 and ST_Intersects(geom, '%1$s') and validation.owned_by(geom, '%1$s')
 ),
 good as (
 	select count(*) from {schema}.no_trans_ferrov n1
-	where ST_Intersects(n1.geometria, '%1$s') and geometria in (select geom from inter where count > 2)
+	where ST_Intersects(n1.geometria, '%1$s') and validation.owned_by(n1.geometria, '%1$s') and geometria in (select geom from inter where count > 2)
 		and geometria not in (select geometria from {schema}.no_trans_ferrov n2 where n1.identificador <> n2.identificador)
-		and valor_tipo_no_trans_ferrov = '1'
+		and valor_tipo_no_trans_ferrov in ('1', '5')
 ),
 bad as (
 	select count(*) from {schema}.no_trans_ferrov n1
-	where ST_Intersects(n1.geometria, '%1$s') and geometria in (select geom from inter where count > 2)
+	where ST_Intersects(n1.geometria, '%1$s') and validation.owned_by(n1.geometria, '%1$s') and geometria in (select geom from inter where count > 2)
 		and (geometria in (select geometria from {schema}.no_trans_ferrov n2 where n1.identificador <> n2.identificador)
-			or valor_tipo_no_trans_ferrov <> '1')
+			or valor_tipo_no_trans_ferrov not in ('1', '5'))
 ) select total.count as total, good.count as good, bad.count as bad from total, good, bad$$,
 $$with inter as (
 	select st_intersection(l1.geometria, l2.geometria) as geom, count(*) from {schema}.seg_via_ferrea l1
 		join {schema}.seg_via_ferrea l2 on st_intersects(l1.geometria, l2.geometria) and l1.identificador <> l2.identificador
 		group by st_intersection(l1.geometria, l2.geometria)
 ) select * from {schema}.no_trans_ferrov n1
-	where ST_Intersects(n1.geometria, '%1$s') and geometria in (select geom from inter where count > 2)
+	where ST_Intersects(n1.geometria, '%1$s') and validation.owned_by(n1.geometria, '%1$s') and geometria in (select geom from inter where count > 2)
 		and (geometria in (select geometria from {schema}.no_trans_ferrov n2 where n1.identificador <> n2.identificador)
-			or valor_tipo_no_trans_ferrov <> '1')$$ );
+			or valor_tipo_no_trans_ferrov not in ('1', '5'))$$ );
 
 
 -- RE5.2.6
@@ -2281,18 +2301,18 @@ corresponde a uma "Infraestrutura de transporte ferroviário".$$,
 $$"Área da infraestrutura de transporte ferroviário" e "Infraestrutura de
 transporte ferroviário".$$, 'area_infra_trans_ferrov',
 $$with 
-total as (select count(*) from {schema}.area_infra_trans_ferrov),
-good as (select count(*) from {schema}.area_infra_trans_ferrov where ST_Intersects(geometria, '%1$s'::geometry) and infra_trans_ferrov_id is not NULL),
-bad as (select count(*) from {schema}.area_infra_trans_ferrov where ST_Intersects(geometria, '%1$s'::geometry) and infra_trans_ferrov_id is NULL)
+total as (select count(*) from {schema}.area_infra_trans_ferrov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s')),
+good as (select count(*) from {schema}.area_infra_trans_ferrov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and infra_trans_ferrov_id is not NULL),
+bad as (select count(*) from {schema}.area_infra_trans_ferrov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and infra_trans_ferrov_id is NULL)
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$with 
-total as (select count(*) from {schema}.area_infra_trans_ferrov),
-good as (select count(*) from {schema}.area_infra_trans_ferrov where ST_Intersects(geometria, '%1$s'::geometry) and infra_trans_ferrov_id is not NULL),
-bad as (select count(*) from {schema}.area_infra_trans_ferrov where ST_Intersects(geometria, '%1$s'::geometry) and infra_trans_ferrov_id is NULL)
+total as (select count(*) from {schema}.area_infra_trans_ferrov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s')),
+good as (select count(*) from {schema}.area_infra_trans_ferrov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and infra_trans_ferrov_id is not NULL),
+bad as (select count(*) from {schema}.area_infra_trans_ferrov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and infra_trans_ferrov_id is NULL)
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
-$$select * from {schema}.area_infra_trans_ferrov where ST_Intersects(geometria, '%1$s'::geometry) and infra_trans_ferrov_id is null $$ );
+$$select * from {schema}.area_infra_trans_ferrov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and infra_trans_ferrov_id is null $$ );
 
 -- SUBTEMA TRANSPORTE POR CABO
 -- RE5.3.1
@@ -2396,36 +2416,36 @@ $$Um "Segmento da via rodoviária" conecta obrigatoriamente com dois objetos
 "Nó de transporte rodoviário".$$, 
 $$"Segmento da via rodoviária" e "Nó de transporte rodoviário".$$, 'seg_via_rodov',
 $$with 
-total as (select count(*) from {schema}.seg_via_rodov),
+total as (select count(*) from {schema}.seg_via_rodov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s')),
 good as (select count(svr.*)
 	from {schema}.seg_via_rodov svr, validation.area_trabalho_multi adt
-	where ST_Intersects(svr.geometria, '%1$s'::geometry) and ((ST_StartPoint(svr.geometria) in (select geometria from {schema}.no_trans_rodov) and ST_EndPoint(svr.geometria) in (select geometria from {schema}.no_trans_rodov))
+	where ST_Intersects(svr.geometria, '%1$s'::geometry) and validation.owned_by(svr.geometria, '%1$s') and ((ST_StartPoint(svr.geometria) in (select geometria from {schema}.no_trans_rodov) and ST_EndPoint(svr.geometria) in (select geometria from {schema}.no_trans_rodov))
 		or st_intersects(svr.geometria, ST_Boundary(adt.geometria)))
 ),
 bad as (select count(svr.*)
 	from {schema}.seg_via_rodov svr, validation.area_trabalho_multi adt
-	where ST_Intersects(svr.geometria, '%1$s'::geometry) and ((ST_StartPoint(svr.geometria) not in (select geometria from {schema}.no_trans_rodov) or ST_EndPoint(svr.geometria) not in (select geometria from {schema}.no_trans_rodov))
+	where ST_Intersects(svr.geometria, '%1$s'::geometry) and validation.owned_by(svr.geometria, '%1$s') and ((ST_StartPoint(svr.geometria) not in (select geometria from {schema}.no_trans_rodov) or ST_EndPoint(svr.geometria) not in (select geometria from {schema}.no_trans_rodov))
 		and st_intersects(svr.geometria, ST_Boundary(adt.geometria)) is not true)
 )
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad$$,
 $$with 
-total as (select count(*) from {schema}.seg_via_rodov),
+total as (select count(*) from {schema}.seg_via_rodov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s')),
 good as (select count(svr.*)
 	from {schema}.seg_via_rodov svr, validation.area_trabalho_multi adt
-	where ST_Intersects(svr.geometria, '%1$s'::geometry) and ((ST_StartPoint(svr.geometria) in (select geometria from {schema}.no_trans_rodov) and ST_EndPoint(svr.geometria) in (select geometria from {schema}.no_trans_rodov))
+	where ST_Intersects(svr.geometria, '%1$s'::geometry) and validation.owned_by(svr.geometria, '%1$s') and ((ST_StartPoint(svr.geometria) in (select geometria from {schema}.no_trans_rodov) and ST_EndPoint(svr.geometria) in (select geometria from {schema}.no_trans_rodov))
 		or st_intersects(svr.geometria, ST_Boundary(adt.geometria)))
 ),
 bad as (select count(svr.*)
 	from {schema}.seg_via_rodov svr, validation.area_trabalho_multi adt
-	where ST_Intersects(svr.geometria, '%1$s'::geometry) and ((ST_StartPoint(svr.geometria) not in (select geometria from {schema}.no_trans_rodov) or ST_EndPoint(svr.geometria) not in (select geometria from {schema}.no_trans_rodov))
+	where ST_Intersects(svr.geometria, '%1$s'::geometry) and validation.owned_by(svr.geometria, '%1$s') and ((ST_StartPoint(svr.geometria) not in (select geometria from {schema}.no_trans_rodov) or ST_EndPoint(svr.geometria) not in (select geometria from {schema}.no_trans_rodov))
 		and st_intersects(svr.geometria, ST_Boundary(adt.geometria)) is not true)
 )
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad$$,
 $$select svr.*
 	from {schema}.seg_via_rodov svr, validation.area_trabalho_multi adt
-	where ST_Intersects(svr.geometria, '%1$s'::geometry) and ((ST_StartPoint(svr.geometria) not in (select geometria from {schema}.no_trans_rodov) or ST_EndPoint(svr.geometria) not in (select geometria from {schema}.no_trans_rodov))
+	where ST_Intersects(svr.geometria, '%1$s'::geometry) and validation.owned_by(svr.geometria, '%1$s') and ((ST_StartPoint(svr.geometria) not in (select geometria from {schema}.no_trans_rodov) or ST_EndPoint(svr.geometria) not in (select geometria from {schema}.no_trans_rodov))
 		and st_intersects(svr.geometria, ST_Boundary(adt.geometria)) is not true)$$ );
 
 
@@ -2481,32 +2501,32 @@ $$Um "Nó de transporte rodoviário" conecta obrigatoriamente com pelo menos
 um "Segmento da via rodoviária".$$, 
 $$"Segmento da via rodoviária" e "Nó de transporte rodoviário".$$, 'no_trans_rodov',
 $$with 
-total as (select count(*) from {schema}.no_trans_rodov),
+total as (select count(*) from {schema}.no_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s')),
 good as (select count(*) 
 	from {schema}.no_trans_rodov
-	where ST_Intersects(geometria, '%1$s'::geometry) and geometria in (
+	where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and geometria in (
 	select ST_StartPoint(geometria) from {schema}.seg_via_rodov
 	union
 	select ST_EndPoint(geometria) from {schema}.seg_via_rodov)),
 bad as (select count(*) 
 	from {schema}.no_trans_rodov
-	where ST_Intersects(geometria, '%1$s'::geometry) and geometria not in (
+	where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and geometria not in (
 	select ST_StartPoint(geometria) from {schema}.seg_via_rodov
 	union
 	select ST_EndPoint(geometria) from {schema}.seg_via_rodov))
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$with 
-total as (select count(*) from {schema}.no_trans_rodov),
+total as (select count(*) from {schema}.no_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s')),
 good as (select count(*) 
 	from {schema}.no_trans_rodov
-	where ST_Intersects(geometria, '%1$s'::geometry) and geometria in (
+	where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and geometria in (
 	select ST_StartPoint(geometria) from {schema}.seg_via_rodov
 	union
 	select ST_EndPoint(geometria) from {schema}.seg_via_rodov)),
 bad as (select count(*) 
 	from {schema}.no_trans_rodov
-	where ST_Intersects(geometria, '%1$s'::geometry) and geometria not in (
+	where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and geometria not in (
 	select ST_StartPoint(geometria) from {schema}.seg_via_rodov
 	union
 	select ST_EndPoint(geometria) from {schema}.seg_via_rodov))
@@ -2514,7 +2534,7 @@ select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$ select *
 	from {schema}.no_trans_rodov
-	where ST_Intersects(geometria, '%1$s'::geometry) and geometria not in (
+	where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and geometria not in (
 	select ST_StartPoint(geometria) from {schema}.seg_via_rodov
 	union
 	select ST_EndPoint(geometria) from {schema}.seg_via_rodov)$$ );
@@ -2602,18 +2622,18 @@ corresponde a uma "Infraestrutura de transporte rodoviário".$$,
 $$"Área da infraestrutura de transporte rodoviário" e "Infraestrutura de
 transporte rodoviário".$$, 'area_infra_trans_rodov',
 $$with 
-total as (select count(*) from {schema}.area_infra_trans_rodov),
-good as (select count(*) from {schema}.area_infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and infra_trans_rodov_id is not NULL),
-bad as (select count(*) from {schema}.area_infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and infra_trans_rodov_id is NULL)
+total as (select count(*) from {schema}.area_infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s')),
+good as (select count(*) from {schema}.area_infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and infra_trans_rodov_id is not NULL),
+bad as (select count(*) from {schema}.area_infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and infra_trans_rodov_id is NULL)
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
 $$with 
-total as (select count(*) from {schema}.area_infra_trans_rodov),
-good as (select count(*) from {schema}.area_infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and infra_trans_rodov_id is not NULL),
-bad as (select count(*) from {schema}.area_infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and infra_trans_rodov_id is NULL)
+total as (select count(*) from {schema}.area_infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s')),
+good as (select count(*) from {schema}.area_infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and infra_trans_rodov_id is not NULL),
+bad as (select count(*) from {schema}.area_infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and infra_trans_rodov_id is NULL)
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad $$,
-$$select * from {schema}.area_infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and infra_trans_rodov_id is null $$ );
+$$select * from {schema}.area_infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and infra_trans_rodov_id is null $$ );
 
 
 delete from validation.rules where code = 're5_5_8';
@@ -2697,13 +2717,13 @@ rodoviário" (Figura 45).$$,
 $$"Segmento da via rodoviária", "Infraestrutura de transporte rodoviário" e "Nó
 de transporte rodoviário".$$, 'infra_trans_rodov',
 $$with
-total as (select count(*) from {schema}.infra_trans_rodov),
-good as (select count(*) from {schema}.infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and identificador in (
+total as (select count(*) from {schema}.infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s')),
+good as (select count(*) from {schema}.infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and identificador in (
 	select infra_trans_rodov_id from {schema}.lig_infratransrodov_notransrodov lin 
 		inner join {schema}.no_trans_rodov ntr on lin.no_trans_rodov_id=ntr.identificador
 	where ntr.valor_tipo_no_trans_rodov = '5')
 ),
-bad as (select count(*) from {schema}.infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and identificador not in (
+bad as (select count(*) from {schema}.infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and identificador not in (
 	select infra_trans_rodov_id from {schema}.lig_infratransrodov_notransrodov lin 
 		inner join {schema}.no_trans_rodov ntr on lin.no_trans_rodov_id=ntr.identificador
 	where ntr.valor_tipo_no_trans_rodov = '5')
@@ -2711,20 +2731,20 @@ bad as (select count(*) from {schema}.infra_trans_rodov where ST_Intersects(geom
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad$$,
 $$with
-total as (select count(*) from {schema}.infra_trans_rodov),
-good as (select count(*) from {schema}.infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and identificador in (
+total as (select count(*) from {schema}.infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s')),
+good as (select count(*) from {schema}.infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and identificador in (
 	select infra_trans_rodov_id from {schema}.lig_infratransrodov_notransrodov lin 
 		inner join {schema}.no_trans_rodov ntr on lin.no_trans_rodov_id=ntr.identificador
 	where ntr.valor_tipo_no_trans_rodov = '5')
 ),
-bad as (select count(*) from {schema}.infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and identificador not in (
+bad as (select count(*) from {schema}.infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and identificador not in (
 	select infra_trans_rodov_id from {schema}.lig_infratransrodov_notransrodov lin 
 		inner join {schema}.no_trans_rodov ntr on lin.no_trans_rodov_id=ntr.identificador
 	where ntr.valor_tipo_no_trans_rodov = '5')
 )
 select total.count as total, good.count as good, bad.count as bad
 from total, good, bad$$,
-$$select * from {schema}.infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and identificador not in (
+$$select * from {schema}.infra_trans_rodov where ST_Intersects(geometria, '%1$s'::geometry) and validation.owned_by(geometria, '%1$s') and identificador not in (
 	select infra_trans_rodov_id from {schema}.lig_infratransrodov_notransrodov lin 
 		inner join {schema}.no_trans_rodov ntr on lin.no_trans_rodov_id=ntr.identificador
 	where ntr.valor_tipo_no_trans_rodov = '5')$$ );
@@ -2800,6 +2820,84 @@ $$select * from validation.re7_8_validation(('%2$s'::json->>'re7_8_ndd1')::int, 
 $$select * from validation.re7_8_validation(('%2$s'::json->>'re7_8_ndd2')::int, ARRAY['7.1','7.2','7.3','7.4'], '%1$s'::geometry)$$ );
 
 
+delete from validation.rules where code = 're7_9';
+insert into validation.rules ( code, versoes, name, rule, scope, entity, query, query_nd2 )
+values ('re7_9', '{v1.1.2,v2.0.1,v2.0.2}', 'Representação da área artificializada',
+$$A “Área artificializada” só deve ser representada se não coincidir na totalidade
+com a geometria de um objeto de outro tema já representado e tem a
+particularidade de definir os limites para equipamentos coletivos, instalações
+de produção, instalações de gestão ambiental e outras infraestruturas.
+As áreas definidas como “Área artificializada” com classificações iguais ou
+distintas no atributo valorAreasArtificializadas devem ser representadas de
+forma a garantir que não se sobrepõem geometricamente.
+As áreas definidas como “Área artificializada” devem ser recortadas pelos
+objetos poligonais do tema Hidrografia e pelas vias rodoviárias representadas
+através dos seus limites (“Via rodoviária – Limite”) que não constituam vias de
+serviço dessa área artificializada.
+As vias rodoviárias no interior da “Área artificializada” devem ser
+representadas considerando para o "Segmento da via rodoviária" o valor #4
+“Via de serviço”.$$,
+$$“Área artificializada” e “Equipamento de utilização coletiva”, “Instalação de
+produção” e “Instalação de gestão ambiental”.$$,
+'areas_artificializadas',
+$$select * from validation.re7_9_validation(null::geometry, '%1$s'::json)$$,
+$$select * from validation.re7_9_validation(null::geometry, '%1$s'::json)$$ );
+
+delete from validation.rules_area where code = 're7_9';
+insert into validation.rules_area ( code, versoes, name, rule, scope, entity, query, query_nd2 )
+values ('re7_9', '{v1.1.2,v2.0.1,v2.0.2}', 'Representação da área artificializada',
+$$A “Área artificializada” só deve ser representada se não coincidir na totalidade
+com a geometria de um objeto de outro tema já representado e tem a
+particularidade de definir os limites para equipamentos coletivos, instalações
+de produção, instalações de gestão ambiental e outras infraestruturas.
+As áreas definidas como “Área artificializada” com classificações iguais ou
+distintas no atributo valorAreasArtificializadas devem ser representadas de
+forma a garantir que não se sobrepõem geometricamente.
+As áreas definidas como “Área artificializada” devem ser recortadas pelos
+objetos poligonais do tema Hidrografia e pelas vias rodoviárias representadas
+através dos seus limites (“Via rodoviária – Limite”) que não constituam vias de
+serviço dessa área artificializada.
+As vias rodoviárias no interior da “Área artificializada” devem ser
+representadas considerando para o "Segmento da via rodoviária" o valor #4
+“Via de serviço”.$$,
+$$“Área artificializada” e “Equipamento de utilização coletiva”, “Instalação de
+produção” e “Instalação de gestão ambiental”.$$,
+'areas_artificializadas',
+$$select * from validation.re7_9_validation('%1$s'::geometry, '%2$s'::json)$$,
+$$select * from validation.re7_9_validation('%1$s'::geometry, '%2$s'::json)$$ );
+
+
+delete from validation.rules where code = 're7_10';
+insert into validation.rules ( code, versoes, name, rule, scope, entity, query, query_nd2 )
+values ('re7_10', '{v1.1.2,v2.0.1,v2.0.2}', 'Representação da área agrícola, florestal ou mato',
+$$As áreas definidas como “Área agrícola, florestal ou mato” devem ser
+contínuas caso tenham a mesma classificação, mesmo que intersetem outro
+elemento pontual ou linear.
+Apenas são admitidos “recortes” ou “buracos” se estes tiverem dimensão
+superior à área mínima definida na RE7.1 ou se intersetarem uma “Área
+artificializada”, um objeto poligonal do tema Hidrografia ou vias rodoviárias
+com limites que atravessem e dividam a mesma área do mundo real.$$,
+$$Área agrícola, florestal ou mato.$$,
+'area_agricola_florestal_mato',
+$$select * from validation.re7_10_validation(null::geometry, ('%1$s'::json->>'re7_1_ndd1')::int)$$,
+$$select * from validation.re7_10_validation(null::geometry, ('%1$s'::json->>'re7_1_ndd2')::int)$$ );
+
+delete from validation.rules_area where code = 're7_10';
+insert into validation.rules_area ( code, versoes, name, rule, scope, entity, query, query_nd2 )
+values ('re7_10', '{v1.1.2,v2.0.1,v2.0.2}', 'Representação da área agrícola, florestal ou mato',
+$$As áreas definidas como “Área agrícola, florestal ou mato” devem ser
+contínuas caso tenham a mesma classificação, mesmo que intersetem outro
+elemento pontual ou linear.
+Apenas são admitidos “recortes” ou “buracos” se estes tiverem dimensão
+superior à área mínima definida na RE7.1 ou se intersetarem uma “Área
+artificializada”, um objeto poligonal do tema Hidrografia ou vias rodoviárias
+com limites que atravessem e dividam a mesma área do mundo real.$$,
+$$Área agrícola, florestal ou mato.$$,
+'area_agricola_florestal_mato',
+$$select * from validation.re7_10_validation('%1$s'::geometry, ('%2$s'::json->>'re7_1_ndd1')::int)$$,
+$$select * from validation.re7_10_validation('%1$s'::geometry, ('%2$s'::json->>'re7_1_ndd2')::int)$$ );
+
+
 delete from validation.rules where code = 'pq1_1';
 insert into validation.rules ( code, versoes, name, rule, scope, query, query_nd2 )
 values ('pq1_1', '{v1.1.2}', 'Comissão de objetos',
@@ -2865,10 +2963,29 @@ $$select * from validation.pq2_4_1_validation (true, '%1$s'::geometry)$$,
 $$select * from validation.pq2_4_1_validation (false, '%1$s'::geometry)$$ );
 
 
+delete from validation.rules where code = 'pq2_4_2';
+insert into validation.rules ( code, name, rule, scope, entity, query, query_nd2 )
+values ('pq2_4_2', 'Conetividade entre nós e segmentos',
+$$Avalia a existência de erros topológicos nos dados.$$,
+$$“Curso de água” e “Nó hidrográfico”, “Segmento da via-férrea” e “Nó de transporte ferroviário”, “Segmento da via rodoviária” e “Nó de transporte rodoviário”.$$,
+'no_hidrografico',
+$$select * from validation.pq2_4_2_validation(1, '%s'::json)$$,
+$$select * from validation.pq2_4_2_validation(2, '%s'::json)$$ );
+
+delete from validation.rules_area where code = 'pq2_4_2';
+insert into validation.rules_area ( code, name, rule, scope, entity, query, query_nd2 )
+values ('pq2_4_2', 'Conetividade entre nós e segmentos',
+$$Avalia a existência de erros topológicos nos dados.$$,
+$$“Curso de água” e “Nó hidrográfico”, “Segmento da via-férrea” e “Nó de transporte ferroviário”, “Segmento da via rodoviária” e “Nó de transporte rodoviário”.$$,
+'no_hidrografico',
+$$select * from validation.pq2_4_2_validation(1, '%s'::geometry, '%s'::json)$$,
+$$select * from validation.pq2_4_2_validation(2, '%s'::geometry, '%s'::json)$$ );
+
+
 drop table if exists validation.area_trabalho_grid;
 create table if not exists validation.area_trabalho_grid as
 with grid as (
-	select (ST_SquareGrid(10000, geometria)).* from {schema}.area_trabalho
+	select (ST_SquareGrid(10000, (select ST_Union(geometria) from {schema}.area_trabalho))).*
 )
 select gen_random_uuid() as identificador, geom as geometria from grid;
 
@@ -2876,7 +2993,7 @@ CREATE INDEX ON validation.area_trabalho_grid USING gist(geometria);
 
 create or replace view validation.rules_area_report_view as (
 	with aggr_report as (
-		select rule_code, max(total) as total, max(total) - sum(bad) as good, sum(bad) as bad 
+		select rule_code, sum(total) as total, sum(good) as good, sum(bad) as bad 
 		from validation.rules_area_report
 		group by rule_code
 	)

@@ -71,6 +71,24 @@ _COPY_SQL = (
 _COPY_TAG = re.compile(r"COPY \d+")
 _BOOL = {"true": "true", "false": "false", "t": "true", "f": "false"}
 _COLUMN_COUNT = 8
+_DATASOURCE_ATTR = re.compile(r'dataSource="([^"]*)"')
+_PASSWORD_PARAM = re.compile(
+    r"(?:^|\s+)password="
+    r"(?:'(?:\\.|[^'\\])*'|&apos;.*?&apos;|[^\s\"]+)"
+)
+
+
+def strip_datasource_passwords(text):
+    """Remove password=... parameters from dataSource=\"...\" attributes."""
+    if not text or "password=" not in text:
+        return text
+
+    def _clean(match):
+        cleaned = _PASSWORD_PARAM.sub("", match.group(1)).strip()
+        cleaned = re.sub(r" {2,}", " ", cleaned)
+        return 'dataSource="{}"'.format(cleaned)
+
+    return _DATASOURCE_ATTR.sub(_clean, text)
 
 
 def sql_literal(value):
@@ -95,6 +113,8 @@ def render_insert(row):
     if len(row) != _COLUMN_COUNT:
         raise ValueError("Expected {} values, got {}".format(_COLUMN_COUNT, len(row)))
     table, geom, name, qml, sld, default, description, geom_type = row
+    if qml is not None:
+        qml = strip_datasource_passwords(qml)
     values = [
         sql_literal(table),
         sql_literal(geom),
