@@ -577,14 +577,14 @@ $$select * from validation.re3_2_new_validation(1, '%s'::json)$$,
 $$select * from validation.re3_2_new_validation(2, '%s'::json)$$ );
 
 delete from validation.rules_area where code = 're3_2';
-insert into validation.rules_area ( code, name, rule, scope,  query, query_nd2 ) 
+insert into validation.rules_area ( code, name, rule, scope,  query, query_nd2, is_global ) 
 values ('re3_2', 'Equidistância natural', 
 $$A equidistância natural entre os objetos "Curva de nível" é:
  - NdD1: 2 m;
  - NdD2: 5 m.$$, 
 $$"Curva de nível".$$,
-$$select * from validation.re3_2_new_validation(1, '%s'::geometry, '%s'::json)$$,
-$$select * from validation.re3_2_new_validation(2, '%s'::geometry, '%s'::json)$$ );
+$$select * from validation.re3_2_new_validation(1, '%s'::json)$$,
+$$select * from validation.re3_2_new_validation(2, '%s'::json)$$, true );
 
 -- Pontos cotados
 delete from validation.rules where code = 're3_3';
